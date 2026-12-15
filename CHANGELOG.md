@@ -13,7 +13,7 @@
 | 模块 | 函数名 | 说明 | 状态 |
 | :--- | :--- | :--- | :--- |
 | 菜单骨架 | `main_menu` / `menu_*` | 主菜单与三级分类二级菜单循环、返回、错误提示 | ✅ 已完成 |
-| 快捷指令自动注册 | `install_shortcut` | 自动注册 `/usr/local/bin/debian12`（兼容本地拷贝与远程拉取） | ✅ 已完成 |
+| 快捷指令自动注册 | `install_shortcut` | 自动注册 `/usr/local/bin/debian`（兼容本地拷贝与远程拉取，并自动清理旧版 `debian12`） | ✅ 已完成 |
 | 脚本自更新 | `update_self` | 主菜单 `9` 选项，从 `REPO_RAW_URL` 校验更新并 `exec` 重启 | ✅ 已完成 |
 
 ### 1. 检测类 (`menu_check`)
@@ -60,6 +60,13 @@
 
 ## 二、完整版本迭代记录
 
+- **v1.7.0** (`2026-12-15`)
+  - 正式兼容 **Debian 12 (Bookworm) / Debian 13 (Trixie)**，将系统快捷指令由 `/usr/local/bin/debian12` 升级迁移为 `/usr/local/bin/debian`（`install_shortcut` 与 `update_self` 自动清理旧版 `debian12` 并提示直接输入 `debian` 呼出菜单；脚本文件名与 GitHub 仓库下载链接保持不变）。
+  - 新增公共自检修复助手 `_check_and_fix_dpkg_grub`（Debian 12 / 13 通用）：
+    - 针对云厂商 KVM 镜像或升级后遗留未配置 `grub-pc` 导致 `apt-get` 报错或第三方脚本静默卡死的问题，通过 `dpkg --audit` 自动识别，并利用 `findmnt` + `lsblk` 反推唯一真实系统整盘（如 `/dev/vda`）。
+    - 提供“一键 `debconf-set-selections` 自动修正启动盘并清空队列”与“拉起 `DEBIAN_FRONTEND=dialog dpkg --configure grub-pc` 原生界面勾选”两种安全修复模式。
+    - 接入 `2.2 安装常用依赖`、`3.1 系统升级`（升级结束前拦截未修好 `grub-pc` 时的危险重启）、`4.1~4.3` 第三方安装脚本前置及 `5.1 tcpdump` 自动安装入口。
+  - 同步全面更新 `README.md` 开源主页（适配 Debian 12/13 说明、快捷指令 `debian`、完整最新 5 大类菜单树与核心亮点）、`LOGIC_TREE.md` 与 `CHANGELOG.md`。
 - **v1.6.3** (`2026-12-07`)
   - 优化【2. 配置类 -> 3. SSH相关】子菜单三项细节：
     - 第 `3` 项名称及内部提示精简为 `3. 配置SSH白名单`（去掉“登录”二字）。

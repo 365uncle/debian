@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # ==============================================================================
-# Debian 12 VPS 综合运维管理脚本
+# Debian 12/13 VPS 综合运维管理脚本
 # 文件名: debian12menu.sh
-# 快捷指令: /usr/local/bin/debian12
+# 快捷指令: /usr/local/bin/debian
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.6.3"
-SHORTCUT_PATH="/usr/local/bin/debian12"
+SCRIPT_VERSION="1.7.0"
+SHORTCUT_PATH="/usr/local/bin/debian"
 REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian12menu/main/debian12menu.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
 PREVIEW_MODE=0
@@ -50,7 +50,7 @@ show_help() {
     cat <<EOF
 用法: $(basename "$0") [选项]
 
-Debian 12 VPS 综合运维管理脚本 (v${SCRIPT_VERSION})
+Debian 12/13 VPS 综合运维管理脚本 (v${SCRIPT_VERSION})
 
 选项:
   -p, --preview   强制启用纯菜单 UI 预览模式（仅模拟提示，不修改本机系统）
@@ -100,7 +100,7 @@ run_or_preview() {
     local label="$1"
     local fn="$2"
     if [[ "$PREVIEW_MODE" -eq 1 ]]; then
-        echo -e "${YELLOW}【预览模式】模拟执行：${label}（正式部署到 Debian 12 VPS 后将执行真实业务逻辑，当前不会修改本机系统）${PLAIN}"
+        echo -e "${YELLOW}【预览模式】模拟执行：${label}（正式部署到 Debian 12/13 VPS 后将执行真实业务逻辑，当前不会修改本机系统）${PLAIN}"
         return 0
     fi
     "$fn"
@@ -596,12 +596,120 @@ detect_ssh_authorized_keys() {
 }
 
 # ==============================================================================
+# 系统包队列自检与 grub-pc 异常修复助手（Debian 12 / 13 通用）
+# 说明：
+#   - 云厂商 KVM 镜像或系统升级常遗留未配置完成的 grub-pc，导致所有 apt-get 报错或静默卡死。
+#   - 正常系统 dpkg --audit 输出为空时静默快速返回 0，零额外开销。
+# ==============================================================================
+_check_and_fix_dpkg_grub() {
+    command -v dpkg >/dev/null 2>&1 || return 0
+
+    local audit_out=""
+    audit_out="$(dpkg --audit 2>/dev/null || true)"
+    [[ -z "$audit_out" ]] && return 0
+
+    echo ""
+    echo -e "${YELLOW}====================================================================${PLAIN}"
+    echo -e "${YELLOW}【系统包队列预警】检测到系统中存在未配置完成的 dpkg 软件包：${PLAIN}"
+    echo "$audit_out"
+    echo -e "${YELLOW}====================================================================${PLAIN}"
+
+    local has_grub=0
+    printf '%s\n' "$audit_out" | grep -q 'grub-pc' && has_grub=1
+
+    # 自动反推根分区所在真实系统整盘（严格校验父设备 TYPE=disk，LVM/RAID/加密卷下若父设备为分区则安全退回手动模式，AD01）
+    local root_src="" pkname="" pk_type="" sys_disk=""
+    if command -v findmnt >/dev/null 2>&1 && command -v lsblk >/dev/null 2>&1; then
+        root_src="$(findmnt -n -o SOURCE / 2>/dev/null | head -n 1 || true)"
+        if [[ -n "$root_src" && -b "$root_src" ]]; then
+            pkname="$(lsblk -no PKNAME "$root_src" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+            if [[ -n "$pkname" && -b "/dev/${pkname}" ]]; then
+                pk_type="$(lsblk -no TYPE "/dev/${pkname}" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+                if [[ "$pk_type" == "disk" ]]; then
+                    sys_disk="/dev/${pkname}"
+                fi
+            fi
+        fi
+    fi
+
+    if (( has_grub )); then
+        echo -e "${CYAN}原因说明：云厂商镜像或系统升级遗留了 grub-pc 启动盘配置，未修复前所有 apt 安装（含第三方脚本）都会报错或卡死。${PLAIN}"
+        if [[ -n "$sys_disk" ]]; then
+            echo -e "${CYAN}自动探测到根分区 (${root_src}) 所在系统整盘：${GREEN}${sys_disk}${PLAIN}"
+            echo "  1. 一键自动修正 grub-pc 启动盘为 ${sys_disk} 并完成队列配置（推荐，适合常规单盘 VPS）"
+            echo "  2. 打开原生交互界面手动勾选启动盘 (DEBIAN_FRONTEND=dialog dpkg --configure grub-pc)"
+            echo "  0. 跳过（暂不修复，后续 apt 操作可能继续报错或卡死）"
+            local fix_choice=""
+            read_menu_choice "请输入修复选项 [0-2]: " fix_choice || return 1
+            case "$fix_choice" in
+                1)
+                    if command -v debconf-set-selections >/dev/null 2>&1; then
+                        echo -e "${CYAN}正在将 grub-pc 安装设备设为 ${sys_disk} 并执行 dpkg --configure -a...${PLAIN}"
+                        printf 'grub-pc grub-pc/install_devices multiselect %s\ngrub-pc grub-pc/install_devices_empty boolean false\n' "$sys_disk" | debconf-set-selections
+                        DEBIAN_FRONTEND=noninteractive dpkg --configure -a || true
+                    else
+                        echo -e "${YELLOW}未检测到 debconf-set-selections，转入原生交互界面（请用空格勾选 ${sys_disk}，按 Tab 选 Ok 回车）...${PLAIN}"
+                        DEBIAN_FRONTEND=dialog dpkg --configure grub-pc || true
+                        dpkg --configure -a || true
+                    fi
+                    ;;
+                2)
+                    echo -e "${YELLOW}提示：弹出界面后请用【空格】勾选整盘 ${sys_disk}（勿选分区），按【Tab】切到 <Ok> 回车！${PLAIN}"
+                    DEBIAN_FRONTEND=dialog dpkg --configure grub-pc || true
+                    dpkg --configure -a || true
+                    ;;
+                *)
+                    echo -e "${YELLOW}已跳过 dpkg / grub-pc 修复。${PLAIN}"
+                    return 1
+                    ;;
+            esac
+        else
+            echo "  1. 打开原生交互界面修复 grub-pc (DEBIAN_FRONTEND=dialog dpkg --configure grub-pc)"
+            echo "  0. 跳过（暂不修复）"
+            local fix_choice=""
+            read_menu_choice "请输入修复选项 [0-1]: " fix_choice || return 1
+            if [[ "$fix_choice" == "1" ]]; then
+                echo -e "${YELLOW}提示：弹出界面后请用【空格】勾选整块系统盘（如 /dev/vda 或 /dev/sda，勿选分区），按【Tab】切到 <Ok> 回车！${PLAIN}"
+                DEBIAN_FRONTEND=dialog dpkg --configure grub-pc || true
+                dpkg --configure -a || true
+            else
+                echo -e "${YELLOW}已跳过 dpkg / grub-pc 修复。${PLAIN}"
+                return 1
+            fi
+        fi
+    else
+        echo "  1. 自动执行 dpkg --configure -a 修复未配置队列"
+        echo "  0. 跳过（暂不修复）"
+        local fix_choice=""
+        read_menu_choice "请输入修复选项 [0-1]: " fix_choice || return 1
+        if [[ "$fix_choice" == "1" ]]; then
+            DEBIAN_FRONTEND=dialog dpkg --configure -a || true
+        else
+            echo -e "${YELLOW}已跳过 dpkg 修复。${PLAIN}"
+            return 1
+        fi
+    fi
+
+    # 复检 dpkg 队列状态
+    audit_out="$(dpkg --audit 2>/dev/null || true)"
+    if [[ -z "$audit_out" ]]; then
+        echo -e "${GREEN}dpkg / grub-pc 队列已成功修复并清空！${PLAIN}"
+        return 0
+    else
+        echo -e "${RED}警告：当前仍有未配置完成的软件包，请稍后手动排查：${PLAIN}"
+        echo "$audit_out"
+        return 1
+    fi
+}
+
+# ==============================================================================
 # 快捷指令自动注册 & 脚本自更新
 # 设计说明：
-#   - 每次启动检测 /usr/local/bin/debian12 是否存在且可执行。
+#   - 每次启动检测 /usr/local/bin/debian 是否存在且可执行。
 #   - 若当前通过本地真实文件运行（非 /dev/fd/ 或 /proc/*/fd/ 进程替换），
-#     优先直接拷贝自身到 /usr/local/bin/debian12；
+#     优先直接拷贝自身到 /usr/local/bin/debian；
 #   - 若通过 `bash <(curl ...)` 远程拉取运行，则从 $REPO_RAW_URL 下载写入并赋权。
+#   - 若检测到旧版残留的 /usr/local/bin/debian12，自动清理并提示迁移至 debian。
 # ==============================================================================
 download_script_to_temp() {
     local target_tmp="$1"
@@ -639,6 +747,10 @@ install_shortcut() {
     fi
 
     if [[ -x "$SHORTCUT_PATH" ]]; then
+        if [[ ${EUID:-$(id -u)} -eq 0 && -e /usr/local/bin/debian12 ]]; then
+            rm -f /usr/local/bin/debian12 2>/dev/null || true
+            echo -e "${CYAN}提示：已自动清理旧版快捷指令 /usr/local/bin/debian12，请统一使用 debian 呼出菜单。${PLAIN}"
+        fi
         return 0
     fi
 
@@ -650,7 +762,12 @@ install_shortcut() {
     local self_path="${BASH_SOURCE[0]:-$0}"
     if [[ -f "$self_path" && "$self_path" != /dev/fd/* && "$self_path" != /proc/*/fd/* ]]; then
         if install -m 755 "$self_path" "$SHORTCUT_PATH"; then
-            echo -e "${GREEN}已自动注册快捷指令：后续在终端直接输入 debian12 即可呼出本菜单。${PLAIN}"
+            if [[ -e /usr/local/bin/debian12 ]]; then
+                rm -f /usr/local/bin/debian12 2>/dev/null || true
+                echo -e "${GREEN}已自动注册快捷指令 debian（旧版 debian12 已自动清理，后续直接输入 debian 即可呼出本菜单）。${PLAIN}"
+            else
+                echo -e "${GREEN}已自动注册快捷指令：后续在终端直接输入 debian 即可呼出本菜单。${PLAIN}"
+            fi
         else
             echo -e "${YELLOW}警告：复制脚本至 ${SHORTCUT_PATH} 失败，不影响本次运行。${PLAIN}"
         fi
@@ -670,7 +787,12 @@ install_shortcut() {
     if download_script_to_temp "$tmp_script"; then
         if install -m 755 "$tmp_script" "$SHORTCUT_PATH"; then
             rm -f "$tmp_script"
-            echo -e "${GREEN}已从远程仓库自动注册快捷指令：后续直接输入 debian12 即可呼出本菜单。${PLAIN}"
+            if [[ -e /usr/local/bin/debian12 ]]; then
+                rm -f /usr/local/bin/debian12 2>/dev/null || true
+                echo -e "${GREEN}已从远程仓库自动注册快捷指令 debian（旧版 debian12 已自动清理，后续直接输入 debian 即可呼出本菜单）。${PLAIN}"
+            else
+                echo -e "${GREEN}已从远程仓库自动注册快捷指令：后续直接输入 debian 即可呼出本菜单。${PLAIN}"
+            fi
         else
             rm -f "$tmp_script"
             echo -e "${YELLOW}警告：写入 ${SHORTCUT_PATH} 失败，不影响本次运行。${PLAIN}"
@@ -739,6 +861,11 @@ update_self() {
         return 1
     fi
     rm -f "$tmp_script"
+
+    if [[ -e /usr/local/bin/debian12 ]]; then
+        rm -f /usr/local/bin/debian12 2>/dev/null || true
+        echo -e "${CYAN}提示：快捷指令已由旧版 debian12 迁移为 debian，后续请直接输入 debian 呼出菜单。${PLAIN}"
+    fi
 
     echo -e "${GREEN}脚本已更新至 v${remote_ver}（旧版已备份至 ${SHORTCUT_PATH}.bak），正在重启菜单...${PLAIN}"
     exec "$SHORTCUT_PATH"
@@ -976,6 +1103,8 @@ config_install_deps() {
 
     echo ""
     echo -e "${CYAN}待安装缺失依赖 (${#missing_pkgs[@]} 项)：${missing_pkgs[*]}${PLAIN}"
+    _check_and_fix_dpkg_grub || true
+
     echo -e "${CYAN}正在更新软件源并安装缺失依赖...${PLAIN}"
     if ! apt-get update; then
         echo -e "${RED}apt-get update 执行失败，请检查网络或软件源配置。${PLAIN}"
@@ -983,8 +1112,13 @@ config_install_deps() {
     fi
 
     if ! DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing_pkgs[@]}"; then
-        echo -e "${RED}依赖安装过程中出现错误。${PLAIN}"
-        return 1
+        echo -e "${YELLOW}检测到 apt-get 安装返回异常，正在排查是否为系统遗留 dpkg / grub-pc 队列导致...${PLAIN}"
+        if ! _check_and_fix_dpkg_grub; then
+            echo -e "${RED}依赖安装过程中出现错误。${PLAIN}"
+            return 1
+        fi
+        # 修复队列后再补跑一次安装确保所有缺失包到位
+        DEBIAN_FRONTEND=noninteractive apt-get install -y "${missing_pkgs[@]}" || true
     fi
 
     echo ""
@@ -2217,18 +2351,30 @@ system_patch_and_upgrade() {
     require_root || return 1
 
     echo -e "${CYAN}[3.1] 正在执行 Debian 系统与漏洞补丁升级...${PLAIN}"
+    _check_and_fix_dpkg_grub || true
+
     if ! apt-get update; then
         echo -e "${RED}apt-get update 执行失败，请检查网络或软件源配置。${PLAIN}"
         return 1
     fi
 
     if ! DEBIAN_FRONTEND=noninteractive apt-get full-upgrade -y -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"; then
-        echo -e "${RED}apt-get full-upgrade 执行失败。${PLAIN}"
-        return 1
+        echo -e "${YELLOW}检测到 apt-get full-upgrade 返回异常，正在检查 dpkg / grub-pc 状态...${PLAIN}"
+        if ! _check_and_fix_dpkg_grub; then
+            echo -e "${RED}apt-get full-upgrade 执行失败。${PLAIN}"
+            return 1
+        fi
     fi
 
     if ! DEBIAN_FRONTEND=noninteractive apt-get autoremove -y; then
         echo -e "${YELLOW}apt-get autoremove 执行时出现警告，请留意上方输出。${PLAIN}"
+    fi
+
+    # 升级完成后再次拦截检查：若 grub-pc 仍未配置完成，严禁引导重启以免开机失联
+    if dpkg --audit 2>/dev/null | grep -q 'grub-pc'; then
+        echo -e "${RED}【高危拦截】检测到 grub-pc 仍未完成配置，为防止重启无法开机，已跳过重启确认！${PLAIN}"
+        echo -e "${YELLOW}请先执行 DEBIAN_FRONTEND=dialog dpkg --configure grub-pc 并确保 dpkg --audit 为空后再手动重启。${PLAIN}"
+        return 1
     fi
 
     echo ""
@@ -2359,6 +2505,7 @@ EOF
 # 4.1 Realm 转发
 software_realm() {
     require_root || return 1
+    _check_and_fix_dpkg_grub || true
     echo -e "${CYAN}[4.1] 正在调用 Realm (xwPF) 原厂安装脚本...${PLAIN}"
     if run_remote_script "4.1 Realm 转发" "https://raw.githubusercontent.com/zywe03/realm-xwPF/main/xwPF.sh" install; then
         echo ""
@@ -2371,6 +2518,7 @@ software_realm() {
 # 4.2 Sing-box
 software_singbox() {
     require_root || return 1
+    _check_and_fix_dpkg_grub || true
     echo -e "${CYAN}[4.2] 正在调用 Sing-box 原厂管理脚本...${PLAIN}"
     if run_remote_script "4.2 Sing-box" "https://raw.githubusercontent.com/SpeedupMaster/sing-box/main/sing-box.sh"; then
         echo ""
@@ -2383,6 +2531,7 @@ software_singbox() {
 # 4.3 3x-ui 安装（指定 v3.10.2）
 software_3xui_install() {
     require_root || return 1
+    _check_and_fix_dpkg_grub || true
     echo -e "${CYAN}[4.3] 正在安装 3x-ui (v3.10.2)...${PLAIN}"
     if run_remote_script "4.3 3x-ui 安装" "https://raw.githubusercontent.com/mhsanaei/3x-ui/master/install.sh" v3.10.2; then
         echo ""
@@ -4186,6 +4335,7 @@ quick_tcpdump_menu() {
     if [[ "$PREVIEW_MODE" -eq 0 ]]; then
         require_root || return 1
         if ! command -v tcpdump >/dev/null 2>&1; then
+            _check_and_fix_dpkg_grub || true
             echo -e "${YELLOW}未检测到 tcpdump，正在自动安装...${PLAIN}"
             if ! apt-get update || ! DEBIAN_FRONTEND=noninteractive apt-get install -y tcpdump; then
                 echo -e "${RED}自动安装 tcpdump 失败，请检查软件源或网络状态。${PLAIN}"
@@ -4281,7 +4431,7 @@ main_menu() {
     while true; do
         echo ""
         echo -e "${GREEN}========================================${PLAIN}"
-        echo -e "${GREEN}  Debian 12 VPS 运维管理菜单 (${SCRIPT_VERSION})${mode_tag}${PLAIN}"
+        echo -e "${GREEN}  Debian 12/13 VPS 运维管理菜单 (${SCRIPT_VERSION})${mode_tag}${PLAIN}"
         echo -e "${GREEN}========================================${PLAIN}"
         echo "  1. 检测类"
         echo "  2. 配置类"
@@ -4316,7 +4466,7 @@ main_menu() {
                 pause_and_continue
                 ;;
             0)
-                echo -e "${YELLOW}已退出 Debian 12 运维管理菜单。${PLAIN}"
+                echo -e "${YELLOW}已退出 Debian 12/13 运维管理菜单。${PLAIN}"
                 exit 0
                 ;;
             *)

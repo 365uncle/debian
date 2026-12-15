@@ -1,7 +1,7 @@
 # 《脚本菜单层级与交互逻辑关系文档》
 
-> **基准源码**：[debian12menu.sh](./debian12menu.sh)（`SCRIPT_VERSION="1.6.3"`）
-> **快捷指令目标路径**：`SHORTCUT_PATH="/usr/local/bin/debian12"`
+> **基准源码**：[debian12menu.sh](./debian12menu.sh)（`SCRIPT_VERSION="1.7.0"`）
+> **快捷指令目标路径**：`SHORTCUT_PATH="/usr/local/bin/debian"`
 > **远程仓库地址**：`REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian12menu/main/debian12menu.sh"`
 > **文档原则**：100% 忠于源码原文，所有菜单项名称、编号、交互提示词、分支逻辑与核心执行命令均直接提取自当前脚本代码。
 
@@ -20,15 +20,16 @@
 - 其他未知参数：打印 `提示：已忽略未知参数 '<参数>'（使用 --help 查看支持的参数）。` 并继续。
 - **非 Linux 自动降级**：若未传 `--preview` 且 `uname -s` 结果不为 `Linux`，自动设 `PREVIEW_MODE=1`，打印：`【本地预览模式】检测到非 Linux 环境 (<os_name>)，已自动进入纯菜单 UI 预览模式。` 及 `所有各级菜单可正常交互跳转，点击具体功能仅打印模拟提示，不会修改本机系统。`
 
-### 2. 快捷指令自动注册（`install_shortcut`，L589-L635）
-- 若 `PREVIEW_MODE == 1` 或 `/usr/local/bin/debian12` 已存在且可执行（`-x`）：直接跳过返回。
-- 若非 root（`EUID -ne 0`）：打印 `提示：当前非 root 用户，跳过自动注册快捷指令 /usr/local/bin/debian12。` 并继续进入菜单。
-- **本地真实文件运行**（非 `/dev/fd/*` 且非 `/proc/*/fd/*`）：执行 `install -m 755 "$self_path" "/usr/local/bin/debian12"`；成功提示 `已自动注册快捷指令：后续在终端直接输入 debian12 即可呼出本菜单。`，失败提示 `警告：复制脚本至 /usr/local/bin/debian12 失败，不影响本次运行。`
+### 2. 快捷指令自动注册（`install_shortcut`）
+- 若 `PREVIEW_MODE == 1` 或 `/usr/local/bin/debian` 已存在且可执行（`-x`）：直接跳过返回。
+- 若非 root（`EUID -ne 0`）：打印 `提示：当前非 root 用户，跳过自动注册快捷指令 /usr/local/bin/debian。` 并继续进入菜单。
+- **本地真实文件运行**（非 `/dev/fd/*` 且非 `/proc/*/fd/*`）：执行 `install -m 755 "$self_path" "/usr/local/bin/debian"`；若检测到旧版 `/usr/local/bin/debian12` 则自动清理并提示已迁移至 `debian`。
 - **远程进程替换运行**（如 `bash <(curl ...)`）：
-  1. 若系统缺少 `curl`：打印 `检测到缺少 curl，正在自动补装以便注册快捷指令，请稍候...`，静默执行 `apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq curl`（失败则提示 `警告：自动补装 curl 失败，将尝试使用其他可用方式继续。`）。
-  2. 调用 `download_script_to_temp`（`curl -fsSL` / 兜底 `wget -qO` + 校验非空、首行 `^#!/.*(bash|sh)`、`bash -n` 语法通过）后执行 `install -m 755 "$tmp_script" "/usr/local/bin/debian12"`；成功提示 `已从远程仓库自动注册快捷指令：后续直接输入 debian12 即可呼出本菜单。`，失败则提示跳过，不阻断进入主菜单。
+  1. 若系统缺少 `curl`：提示并静默补装 `curl`。
+  2. 调用 `download_script_to_temp` 校验后执行 `install -m 755 "$tmp_script" "/usr/local/bin/debian"`；若存在旧版 `/usr/local/bin/debian12` 则自动清理并提示直接输入 `debian` 呼出菜单。
 
-### 3. 全局通用交互机制
+### 3. 全局通用交互与自检机制
+- **系统包队列自检与 `grub-pc` 异常修复（`_check_and_fix_dpkg_grub`）**：在 `2.2`、`3.1`、`4.1~4.3`、`5.1` 等涉及 `apt-get` 的入口前/异常后运行 `dpkg --audit`；若检测到未配置完成的 `grub-pc`（云厂商镜像常见残留），通过 `findmnt` + `lsblk` 自动反推真实系统整盘（如 `/dev/vda`），提供“一键 `debconf-set-selections` 自动修正”与“拉起 `DEBIAN_FRONTEND=dialog dpkg --configure grub-pc` 手动勾选”两种修复路径，并在 `3.1` 升级结束前拦截未修好 `grub-pc` 时的重启确认。
 - **安全读取输入（`read_menu_choice`，L31-L43）**：底层 `read -rp "$prompt" raw_input`，自动剔除 Windows `\r` 与首尾空白；遇 EOF 返回非 0（主菜单遇 EOF 执行 `exit 0`，子菜单遇 EOF 执行 `return 0`）。
 - **预览模式拦截（`run_or_preview`，L96-L104）**：当 `PREVIEW_MODE == 1` 时，所有叶子功能不执行真实逻辑，仅打印 `【预览模式】模拟执行：<标签>（正式部署到 Debian 12 VPS 后将执行真实业务逻辑，当前不会修改本机系统）`。
 - **暂停返回（`pause_and_continue`，L25-L28）**：输出空行并等待 `read -rp "按回车键继续..." _ || true`，之后重绘当前所在菜单。
@@ -41,7 +42,7 @@
 ```text
 脚本入口 main() -> init_runtime_mode() -> install_shortcut() -> main_menu()
 │
-├── 主菜单：Debian 12 VPS 运维管理菜单 (1.6.0)[ [预览模式]]
+├── 主菜单：Debian 12/13 VPS 运维管理菜单 (1.7.0)[ [预览模式]]
 │   提示词：请输入选项 [0-5, 9]: 
 │   无效输入：无效输入，请输入 0-5 或 9。  |  EOF：exit 0
 │   │
@@ -110,7 +111,7 @@
 │   │                                └── [输入 4] ──▶ 4. 组合条件抓包    [执行后按回车停留本层]
 │   │
 │   ├── [输入 9] ──▶ 9. 更新本菜单脚本到最新版 (update_self)  [成功则 exec 重启自身；取消/失败/已是最新则按回车返回主菜单]
-│   └── [输入 0] ──▶ 打印 "已退出 Debian 12 运维管理菜单。" 并 exit 0
+│   └── [输入 0] ──▶ 打印 "已退出 Debian 12/13 运维管理菜单。" 并 exit 0
 ```
 
 ---

@@ -1,19 +1,19 @@
-# Debian 12 VPS 运维管理脚本 (`debian12menu.sh`)
+# Debian 12 / 13 VPS 运维管理脚本 (`debian12menu.sh`)
 
-![OS](https://img.shields.io/badge/OS-Debian%2012%20(Bookworm)%20Only-A81D33?logo=debian&logoColor=white)
+![OS](https://img.shields.io/badge/OS-Debian%2012%20%7C%2013%20(Bookworm%20%2F%20Trixie)-A81D33?logo=debian&logoColor=white)
 ![Shell](https://img.shields.io/badge/Shell-Pure%20Bash-4EAA25?logo=gnu-bash&logoColor=white)
-![Version](https://img.shields.io/badge/Version-v1.3.3-1f6feb)
+![Version](https://img.shields.io/badge/Version-v1.7.0-1f6feb)
 
-专为 **Debian 12 (Bookworm)** 打造的无侵入、纯 Shell 运维聚合脚本。内置增量依赖检查、SSH 两阶段防失联安全加固、常用网络测速与体检集成、以及 WireGuard / `nftables` 独立分表转发向导，所有第三方脚本均在独立子进程中运行，不劫持、不覆盖原厂快捷指令。
+专为 **Debian 12 (Bookworm) / Debian 13 (Trixie)** 打造的无侵入、纯 Shell 运维聚合脚本。内置增量依赖检查与 `dpkg / grub-pc` 异常自检修复、SSH 防失联安全加固与白名单管理、常用网络测速与体检集成、WireGuard 多末节 / `nftables` 独立分表转发向导，以及全引导式 `tcpdump` 抓包工具。所有第三方脚本均在独立子进程中运行，不劫持、不覆盖原厂快捷指令。
 
 > [!WARNING]
-> **系统适配声明**：本脚本**仅适配 Debian 12 (Bookworm)**，请勿在 CentOS、Ubuntu、Alpine 等其他 Linux 发行版上运行。
+> **系统适配声明**：本脚本**仅适配 Debian 12 (Bookworm) 与 Debian 13 (Trixie)**，请勿在 CentOS、Ubuntu、Alpine 等其他 Linux 发行版上运行。
 
 ---
 
-## 快速开始（Debian 12 VPS 一键运行）
+## 快速开始（Debian 12 / 13 VPS 一键运行）
 
-以 `root` 用户登录 VPS 后执行以下命令即可运行，首次运行会自动注册系统快捷指令 `/usr/local/bin/debian12`：
+以 `root` 用户登录 VPS 后执行以下命令即可运行，首次运行会自动注册系统快捷指令 `/usr/local/bin/debian`：
 
 ```bash
 bash <(curl -fsSL https://raw.githubusercontent.com/365uncle/debian12menu/main/debian12menu.sh)
@@ -21,10 +21,10 @@ bash <(curl -fsSL https://raw.githubusercontent.com/365uncle/debian12menu/main/d
 
 > 若极简系统提示 `curl: command not found`，先执行 `apt-get update && apt-get install -y curl` 后再运行上方命令即可。
 
-后续在终端直接输入以下命令即可随时呼出管理菜单：
+后续在终端直接输入以下命令即可随时呼出管理菜单（旧版快捷指令 `debian12` 会在更新或重新注册时自动迁移清理）：
 
 ```bash
-debian12
+debian
 ```
 
 > 本地 Windows（Git Bash）或 macOS 环境下可直接执行 `bash debian12menu.sh`（自动进入纯菜单 UI 预览模式，不会修改本机系统）。
@@ -34,7 +34,7 @@ debian12
 ## 完整功能菜单结构
 
 ```text
-Debian 12 VPS 运维管理菜单
+Debian 12/13 VPS 运维管理菜单
 ├── 1. 检测类
 │   ├── 1. IP质量、解锁
 │   │   ├── 1. IP质量体检脚本(IPv4、IPv6)       # Check.Place 双栈质量与解锁体检
@@ -45,14 +45,18 @@ Debian 12 VPS 运维管理菜单
 │   └── 5. 指定区域测速（默认北京）                # 三网指定区域带宽测速
 │
 ├── 2. 配置类
-│   ├── 1. 安装常用依赖                           # 12 项基础工具增量检测安装，已齐则跳过
-│   ├── 2. 修改 SSH 端口                          # 双开端口 + 新端口验证 + 异常/取消自动回滚防失联
-│   ├── 3. 修改 SSH 登陆方式（密码/密钥）          # 读取 sshd -T 公钥预检 + 双保险切换防锁死
+│   ├── 1. 修改系统名称                           # hostnamectl 永久生效 + 自动同步与备份 /etc/hosts
+│   ├── 2. 安装常用依赖                           # 12 项基础工具增量检测安装，内置 dpkg/grub-pc 异常自检修复
+│   ├── 3. SSH相关
+│   │   ├── 1. 修改 SSH 端口                      # 双开端口 + 新端口验证 + 异常/取消自动回滚防失联
+│   │   ├── 2. 修改 SSH 登陆方式（密码/密钥）      # 写入高优先级 00-auth-mode.conf 标准化参数 + 防失联自动回退
+│   │   ├── 3. 配置SSH白名单                      # 独立 99-whitelist.conf (Match all 守卫) + 一键 WG/当前 IP + 防失联回滚
+│   │   └── 4. 查看 SSH配置                       # 实时展示监听端口、带中文注释的认证参数及白名单/Include 状态
 │   ├── 4. 设定定时重启                           # 支持每日 / 每周 / 每月，自动校验北京时间
 │   └── 5. 修改系统时区（CST, +8）                # 切换 Asia/Shanghai 并联动重载 cron
 │
 ├── 3. 系统类
-│   ├── 1. Debian 漏洞修补与系统升级               # 安全更新、系统升级与孤立包清理
+│   ├── 1. Debian 漏洞修补与系统升级               # 安全更新、系统升级、grub-pc 异常修复与未就绪重启拦截
 │   └── 2. 安装并配置 nftables 端口转发            # 独立分表 table inet hy2_nat，支持 UDP 端口跳跃持久化
 │
 ├── 4. 常用软件类
@@ -70,12 +74,20 @@ Debian 12 VPS 运维管理菜单
 │       ├── 5. 查看 WG配置(nano /etc/wireguard/wg0.conf)  # 编辑前快照备份 + 退出自动 wg-quick strip 语法校验
 │       └── 6. 配置 nftables NAT 伪装 (客户端经中心节点可访问公网)  # 独立 table inet wg_nat 双向开关，零干扰其他规则
 │
+├── 5. 快捷检查类
+│   └── 1. tcpdump抓包                            # 自动检测安装 tcpdump，执行前预览命令，Ctrl+C 仅停抓包不退脚本
+│       ├── 1. 按端口抓包                         # 单/多端口 + 双向/源/目的方向
+│       ├── 2. 按协议抓包                         # TCP / UDP / ICMP / 自定义协议
+│       ├── 3. 按源目地址抓包                     # IPv4/IPv6/CIDR + 双向/源/目的方向
+│       └── 4. 组合条件抓包                       # 协议 + 地址 + 端口自由组合，回车或空格跳过为 any
+│
 ├── 9. 更新本菜单脚本到最新版                      # 校验脚本头与 bash -n，防降级覆盖并 exec 无缝重启
 └── 0. 退出脚本
 ```
 
 ### 核心设计亮点
-- **防失联安全机制**：SSH 端口修改与认证方式切换均采用“两阶段双开测试 + `INT/TERM/HUP` 信号中断自动回滚”，未确认新连接可用前绝不关闭旧入口。
+- **防失联安全机制**：SSH 端口修改、高优先级认证模式（`00-auth-mode.conf`）与独立白名单（`99-whitelist.conf` + `Match all` 守卫）均内置 `sshd -t` 预检、平滑重载、新窗口实测确认与 `INT/TERM/HUP` 断线自动回滚。
+- **dpkg / grub-pc 自检与修复**：针对云厂商 KVM 镜像常见的 `grub-pc` 启动盘残留问题，内置自动反推真实系统整盘 + 一键修正/原生交互修复向导，防止 `apt-get` 及第三方安装脚本静默卡死，并在系统升级后拦截未修好 GRUB 时的危险重启。
 - **独立分表隔离**：`nftables` 端口转发（`table inet hy2_nat`）与 WireGuard NAT 伪装（`table inet wg_nat`）分别写入 `/etc/nftables.d/` 独立文件并精准操作各自表，绝不执行全量 `flush ruleset` 误伤其他业务规则。
 - **WireGuard 结构化管理**：统一「描述优先」动态提示、末节自动推导 `/24` 网段、中心支持多末节循环录入与无损增删指定 Peer、自动滚动保留最近 5 份 `.bak` 备份、原子写回并自动同步 `wg0.conf` 底部 NAT 状态注释块。
 - **远程脚本安全沙箱**：所有第三方脚本统一经临时文件下载、`bash -n` 语法预检、独立子 Shell 执行并在结束后自动清理。
@@ -103,7 +115,7 @@ Debian 12 VPS 运维管理菜单
 
 ## 免责声明
 
-本脚本仅用于 Debian 12 服务器日常运维学习与网络环境测试。由于脚本涉及 SSH 端口与登录认证方式修改、系统升级、`nftables` 防火墙规则及 WireGuard 路由配置等高权限系统操作，**请务必先在测试环境验证并做好数据与配置备份后再用于生产环境**。因使用或修改本脚本所产生的任何直接或间接风险与损失，均由使用者自行承担；涉及第三方开源脚本的部分，其行为与许可协议归各自原作者所有。
+本脚本仅用于 Debian 12 / 13 服务器日常运维学习与网络环境测试。由于脚本涉及 SSH 端口与登录认证方式修改、系统升级、`nftables` 防火墙规则及 WireGuard 路由配置等高权限系统操作，**请务必先在测试环境验证并做好数据与配置备份后再用于生产环境**。因使用或修改本脚本所产生的任何直接或间接风险与损失，均由使用者自行承担；涉及第三方开源脚本的部分，其行为与许可协议归各自原作者所有。
 
 ---
 
