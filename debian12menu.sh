@@ -6,7 +6,7 @@
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.7.0"
+SCRIPT_VERSION="1.8.0"
 SHORTCUT_PATH="/usr/local/bin/debian"
 REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian12menu/main/debian12menu.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
@@ -3827,11 +3827,12 @@ menu_config_ssh() {
         echo "  2. 修改 SSH 登陆方式（密码/密钥）"
         echo "  3. 配置SSH白名单"
         echo "  4. 查看 SSH配置"
+        echo "  5. 查看 SSH 登录日志"
         echo "----------------------------------------"
         echo "  0. 返回配置类菜单"
         echo -e "${CYAN}========================================${PLAIN}"
         local ssh_choice=""
-        read_menu_choice "请输入选项 [0-4]: " ssh_choice || return 0
+        read_menu_choice "请输入选项 [0-5]: " ssh_choice || return 0
 
         case "$ssh_choice" in
             1)
@@ -3850,11 +3851,15 @@ menu_config_ssh() {
                 run_or_preview "2.3.4 查看 SSH配置" config_ssh_view_status
                 pause_and_continue
                 ;;
+            5)
+                run_or_preview "2.3.5 查看 SSH 登录日志" show_ssh_login_logs
+                pause_and_continue
+                ;;
             0)
                 return 0
                 ;;
             *)
-                echo -e "${RED}无效输入，请输入 0-4 之间的数字。${PLAIN}"
+                echo -e "${RED}无效输入，请输入 0-5 之间的数字。${PLAIN}"
                 ;;
         esac
     done
@@ -4393,6 +4398,229 @@ quick_tcpdump_menu() {
     done
 }
 
+# 判断 IPv4 地址是否落入指定 IPv4 CIDR 网段（/0 ~ /32，纯整数位运算）
+_ipv4_in_cidr() {
+    local ip="$1"
+    local cidr="$2"
+    local net="${cidr%/*}"
+    local prefix="${cidr#*/}"
+
+    local IFS='.'
+    local -a ip_octs=() net_octs=()
+    read -ra ip_octs <<< "$ip"
+    read -ra net_octs <<< "$net"
+    (( ${#ip_octs[@]} == 4 && ${#net_octs[@]} == 4 )) || return 1
+
+    local ip_int=$(( (10#${ip_octs[0]} << 24) | (10#${ip_octs[1]} << 16) | (10#${ip_octs[2]} << 8) | 10#${ip_octs[3]} ))
+    local net_int=$(( (10#${net_octs[0]} << 24) | (10#${net_octs[1]} << 16) | (10#${net_octs[2]} << 8) | 10#${net_octs[3]} ))
+
+    local mask=0
+    if (( prefix == 0 )); then
+        mask=0
+    else
+        mask=$(( (0xFFFFFFFF << (32 - prefix)) & 0xFFFFFFFF ))
+    fi
+
+    (( (ip_int & mask) == (net_int & mask) ))
+}
+
+# 5.2 / 2.3.5 查看 SSH 登录日志（最近 20 条登录成功记录，7 列动态制表符对齐 + 白名单 CIDR/备注关联）
+show_ssh_login_logs() {
+    require_root || return 1
+
+    if ! command -v journalctl >/dev/null 2>&1; then
+        echo -e "${RED}错误：未检测到 journalctl 命令，无法读取 systemd SSH 日志。${PLAIN}"
+        return 1
+    fi
+
+    local raw_logs=""
+    raw_logs="$(journalctl -u ssh -o short-iso --no-pager 2>/dev/null | grep 'Accepted ' | tail -n 20 || true)"
+    if [[ -z "$raw_logs" ]]; then
+        raw_logs="$(journalctl -u sshd -o short-iso --no-pager 2>/dev/null | grep 'Accepted ' | tail -n 20 || true)"
+    fi
+
+    if [[ -z "$raw_logs" ]]; then
+        echo -e "${YELLOW}暂无 SSH 登录成功记录${PLAIN}"
+        return 0
+    fi
+
+    # 1. 加载白名单规则与备注（优先 99-whitelist.conf，不存在时降级读取 sshd -T allowusers）
+    local wl_file="/etc/ssh/sshd_config.d/99-whitelist.conf"
+    local -a wl_users=() wl_hosts=() wl_notes=()
+    local line="" pending_note=""
+
+    if [[ -f "$wl_file" ]]; then
+        while IFS= read -r line; do
+            line="${line%$'\r'}"
+            if [[ -z "$line" || "$line" == "# ${wl_file}" || "$line" =~ ^[[:space:]]*Match[[:space:]]+all[[:space:]]*$ ]]; then
+                pending_note=""
+            elif [[ "$line" =~ ^#[[:space:]]*[0-9]+\.[[:space:]]*(WG内网网段|单IP地址|自定义网段|按网段添加|按单IP添加|内网组网段|外部跳板/救命单[[:space:]]*IP)[[:space:]]*$ ]]; then
+                pending_note=""
+            elif [[ "$line" =~ ^#[[:space:]]*(.+)$ ]]; then
+                pending_note="${BASH_REMATCH[1]}"
+            elif [[ "$line" =~ ^[[:space:]]*AllowUsers[[:space:]]+(.+)$ ]]; then
+                local rest="${BASH_REMATCH[1]}"
+                local inline_note=""
+                if [[ "$rest" == *"#"* ]]; then
+                    inline_note="${rest#*#}"
+                    inline_note="${inline_note#"${inline_note%%[![:space:]]*}"}"
+                    inline_note="${inline_note%"${inline_note##*[![:space:]]}"}"
+                    rest="${rest%%#*}"
+                fi
+                local effective_note="${inline_note:-$pending_note}"
+                local token="" u="" h=""
+                for token in $rest; do
+                    if [[ "$token" == *@* ]]; then
+                        u="${token%@*}"
+                        h="${token#*@}"
+                    else
+                        u="$token"
+                        h="*"
+                    fi
+                    wl_users+=("$u")
+                    wl_hosts+=("$h")
+                    wl_notes+=("$effective_note")
+                done
+                pending_note=""
+            else
+                pending_note=""
+            fi
+        done < "$wl_file"
+    elif command -v sshd >/dev/null 2>&1; then
+        local token="" u="" h=""
+        while IFS= read -r token; do
+            [[ -n "$token" ]] || continue
+            if [[ "$token" == *@* ]]; then
+                u="${token%@*}"
+                h="${token#*@}"
+            else
+                u="$token"
+                h="*"
+            fi
+            wl_users+=("$u")
+            wl_hosts+=("$h")
+            wl_notes+=("")
+        done < <(sshd -T 2>/dev/null | awk 'tolower($1)=="allowusers"{for(i=2;i<=NF;i++) print $i}' || true)
+    fi
+
+    # 2. 预取 ss -tnp（用于按 PID 关联实时监听端口）与 sshd -T 兜底端口
+    local ss_snapshot="" fallback_port=""
+    if command -v ss >/dev/null 2>&1; then
+        ss_snapshot="$(ss -tnp 2>/dev/null || true)"
+    fi
+    if command -v sshd >/dev/null 2>&1; then
+        fallback_port="$(sshd -T 2>/dev/null | awk 'tolower($1)=="port"{print $2}' | paste -sd ',' - || true)"
+    fi
+    [[ -z "$fallback_port" ]] && fallback_port="22"
+
+    # 3. 逐行解析最近 20 条成功登录记录并构造制表符分隔输出
+    local table_data=""
+    table_data+=$'登录时间\t来源IP\t来源端口\tSSH端口\t登录账号\t认证方式\t是否白名单\n'
+    table_data+=$'--------------\t---------------\t--------\t-------\t--------\t------------------\t----------\n'
+
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+
+        # 登录时间：YYYY-MM-DDTHH:MM:SS... -> MM-DD HH:MM:SS
+        local iso_ts="${line%% *}"
+        local login_time="${iso_ts:5:5} ${iso_ts:11:8}"
+        [[ ${#iso_ts} -lt 19 ]] && login_time="$iso_ts"
+
+        # 提取 sshd / sshd-session PID（兼容 Debian 12 sshd[PID] 与 Debian 13 sshd-session[PID]）
+        local pid=""
+        if [[ "$line" =~ sshd(-session)?\[([0-9]+)\] ]]; then
+            pid="${BASH_REMATCH[2]}"
+        fi
+
+        # 提取认证方式、登录账号、来源 IP、来源端口
+        local auth_raw="" login_user="" src_ip="" src_port=""
+        if [[ "$line" =~ Accepted[[:space:]]+([^[:space:]]+)[[:space:]]+for[[:space:]]+([^[:space:]]+)[[:space:]]+from[[:space:]]+([^[:space:]]+)[[:space:]]+port[[:space:]]+([0-9]+) ]]; then
+            auth_raw="${BASH_REMATCH[1]}"
+            login_user="${BASH_REMATCH[2]}"
+            src_ip="${BASH_REMATCH[3]}"
+            src_port="${BASH_REMATCH[4]}"
+        else
+            continue
+        fi
+
+        # 关联本地监听 SSH 端口（优先按 PID 匹配 ss -tnp，会话已断开则用 sshd -T 生效端口兜底）
+        local ssh_port=""
+        if [[ -n "$pid" && -n "$ss_snapshot" ]]; then
+            local local_ep=""
+            local_ep="$(printf '%s\n' "$ss_snapshot" | awk -v p="pid=${pid}," 'index($0, p) > 0 {print $4; exit}')"
+            if [[ -n "$local_ep" ]]; then
+                ssh_port="${local_ep##*:}"
+            fi
+        fi
+        [[ -z "$ssh_port" ]] && ssh_port="$fallback_port"
+
+        # 格式化认证方式
+        local auth_disp="$auth_raw"
+        if [[ "$auth_raw" == "publickey" ]]; then
+            if [[ "$line" =~ SHA256:([A-Za-z0-9+/=]+) ]]; then
+                local fp="${BASH_REMATCH[1]}"
+                if (( ${#fp} >= 8 )); then
+                    auth_disp="公钥(..${fp: -8})"
+                else
+                    auth_disp="公钥(${fp})"
+                fi
+            else
+                auth_disp="公钥"
+            fi
+        elif [[ "$auth_raw" == "password" ]]; then
+            auth_disp="密码(pass)"
+        fi
+
+        # 判定是否命中白名单并关联备注
+        local wl_status="${RED}否${PLAIN}"
+        if (( ${#wl_hosts[@]} > 0 )); then
+            local idx=0 matched=0 matched_note=""
+            for idx in "${!wl_hosts[@]}"; do
+                local wu="${wl_users[$idx]}"
+                local wh="${wl_hosts[$idx]}"
+                local wn="${wl_notes[$idx]}"
+
+                # 校验用户名匹配
+                if [[ "$wu" != "*" && "$wu" != "$login_user" ]]; then
+                    continue
+                fi
+
+                # 校验单 IP 或 CIDR 网段匹配
+                if [[ "$wh" == "*" || "$wh" == "$src_ip" || ( "$wh" == "::/0" && "$src_ip" == *:* ) ]]; then
+                    matched=1
+                    matched_note="$wn"
+                    break
+                elif is_valid_ipv4 "$src_ip" && is_valid_ipv4_cidr "$wh"; then
+                    if _ipv4_in_cidr "$src_ip" "$wh"; then
+                        matched=1
+                        matched_note="$wn"
+                        break
+                    fi
+                fi
+            done
+
+            if (( matched )); then
+                if [[ -n "$matched_note" ]]; then
+                    wl_status="${GREEN}是(${matched_note})${PLAIN}"
+                else
+                    wl_status="${GREEN}是${PLAIN}"
+                fi
+            fi
+        fi
+
+        table_data+="${login_time}"$'\t'"${src_ip}"$'\t'"${src_port}"$'\t'"${ssh_port}"$'\t'"${login_user}"$'\t'"${auth_disp}"$'\t'"${wl_status}"$'\n'
+    done <<< "$raw_logs"
+
+    echo ""
+    echo -e "${CYAN}==================== 最近 20 条 SSH 登录成功记录 ====================${PLAIN}"
+    if command -v column >/dev/null 2>&1; then
+        printf '%b' "$table_data" | column -t -s $'\t'
+    else
+        printf '%b' "$table_data"
+    fi
+    echo -e "${CYAN}=====================================================================${PLAIN}"
+}
+
 # 5. 快捷检查类菜单
 menu_quick_check() {
     while true; do
@@ -4401,21 +4629,26 @@ menu_quick_check() {
         echo -e "${CYAN}           5. 快捷检查类 菜单           ${PLAIN}"
         echo -e "${CYAN}========================================${PLAIN}"
         echo "  1. tcpdump抓包"
+        echo "  2. 查看 SSH 登录日志"
         echo "----------------------------------------"
         echo "  0. 返回主菜单"
         echo -e "${CYAN}========================================${PLAIN}"
         local qc_choice=""
-        read_menu_choice "请输入选项 [0-1]: " qc_choice || return 0
+        read_menu_choice "请输入选项 [0-2]: " qc_choice || return 0
 
         case "$qc_choice" in
             1)
                 quick_tcpdump_menu
                 ;;
+            2)
+                run_or_preview "5.2 查看 SSH 登录日志" show_ssh_login_logs
+                pause_and_continue
+                ;;
             0)
                 return 0
                 ;;
             *)
-                echo -e "${RED}无效输入，请输入 0 或 1。${PLAIN}"
+                echo -e "${RED}无效输入，请输入 0-2 之间的数字。${PLAIN}"
                 ;;
         esac
     done

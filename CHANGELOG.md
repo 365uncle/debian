@@ -30,7 +30,7 @@
 | :--- | :--- | :--- | :--- |
 | 2.1 | 修改系统名称（同步更新 `/etc/hosts`） | `config_change_hostname` | ✅ 已完成 |
 | 2.2 | 安装常用依赖 | `config_install_deps` | ✅ 已完成 |
-| 2.3 | SSH相关（二级子菜单：修改 SSH 端口 / 修改 SSH 登陆方式 / 配置SSH白名单 / 查看 SSH配置） | `menu_config_ssh` | ✅ 已完成 |
+| 2.3 | SSH相关（二级子菜单：修改 SSH 端口 / 修改 SSH 登陆方式 / 配置SSH白名单 / 查看 SSH配置 / 查看 SSH 登录日志） | `menu_config_ssh` | ✅ 已完成 |
 | 2.4 | 设定定时重启（每日 / 每周 / 每月，默认北京时间） | `config_scheduled_reboot` | ✅ 已完成 |
 | 2.5 | 修改系统时区（CST, +8） | `config_set_timezone` | ✅ 已完成 |
 
@@ -55,11 +55,18 @@
 | 编号 | 功能名称 | 函数名 | 状态 |
 | :--- | :--- | :--- | :--- |
 | 5.1 | tcpdump抓包（三级子菜单：按端口 / 按协议 / 按源目地址 / 组合条件抓包） | `quick_tcpdump_menu` | ✅ 已完成 |
+| 5.2 | 查看 SSH 登录日志（最近 20 条成功记录，7 列对齐 + 白名单 CIDR/备注关联） | `show_ssh_login_logs` | ✅ 已完成 |
 
 ---
 
 ## 二、完整版本迭代记录
 
+- **v1.8.0** (`2026-12-16`)
+  - 新增 **SSH 登录日志巡检** 功能（`show_ssh_login_logs` 与 `_ipv4_in_cidr`），同时整合进【5. 快捷检查类 -> `2. 查看 SSH 登录日志`】与【2. 配置类 -> 3. SSH相关 -> `5. 查看 SSH 登录日志`】双入口：
+    - 提取 `journalctl -u ssh -o short-iso --no-pager` 最近 20 条 `Accepted ` 登录成功记录（兼容 Debian 12 `sshd[PID]` 与 Debian 13 `sshd-session[PID]`，无记录时友好提示 `暂无 SSH 登录成功记录`）。
+    - 按 `登录时间 / 来源IP / 来源端口 / SSH端口 / 登录账号 / 认证方式 / 是否白名单` 7 列经 `column -t -s $'\t'` 动态对齐展示。
+    - 优先按 `PID` 关联 `ss -tnp` 获取实时命中监听端口（断线回退 `sshd -T`）；公钥自动提取 `SHA256` 末 8 位（`公钥(..XXXXXXXX)`），密码显示 `密码(pass)`；白名单支持单 IP 与 IPv4 CIDR（`/0`~`/32`）掩码包含计算及前置/行尾备注关联（命中绿字 `是(备注)`/`是`，未命中红字 `否`）。
+  - 同步更新 `LOGIC_TREE.md` 与 `CHANGELOG.md`（保持 `README.md` 首页不变）。
 - **v1.7.0** (`2026-12-15`)
   - 正式兼容 **Debian 12 (Bookworm) / Debian 13 (Trixie)**，将系统快捷指令由 `/usr/local/bin/debian12` 升级迁移为 `/usr/local/bin/debian`（`install_shortcut` 与 `update_self` 自动清理旧版 `debian12` 并提示直接输入 `debian` 呼出菜单；脚本文件名与 GitHub 仓库下载链接保持不变）。
   - 新增公共自检修复助手 `_check_and_fix_dpkg_grub`（Debian 12 / 13 通用）：
