@@ -1,21 +1,21 @@
 # 《脚本菜单层级与交互逻辑关系文档》
 
-> **基准源码**：[debian12menu.sh](./debian12menu.sh)（`SCRIPT_VERSION="1.8.0"`）
+> **基准源码**：[debian.sh](./debian.sh)（`SCRIPT_VERSION="1.8.1"`）
 > **快捷指令目标路径**：`SHORTCUT_PATH="/usr/local/bin/debian"`
-> **远程仓库地址**：`REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian12menu/main/debian12menu.sh"`
+> **远程仓库地址**：`REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian/main/debian.sh"`
 > **文档原则**：100% 忠于源码原文，所有菜单项名称、编号、交互提示词、分支逻辑与核心执行命令均直接提取自当前脚本代码。
 
 ---
 
 ## 一、脚本启动入口与前置自举逻辑
 
-脚本末尾（`debian12menu.sh` L2241-L2249）带 `source` 保护：仅当 `[[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]` 成立时（直接运行、`bash <(...)` 或管道运行）才调用 `main "$@"`；被 `source` 引入时不启动菜单。
+脚本末尾（`debian.sh` 入口段）带 `source` 保护：仅当 `[[ -z "${BASH_SOURCE[0]:-}" || "${BASH_SOURCE[0]}" == "$0" ]]` 成立时（直接运行、`bash <(...)` 或管道运行）才调用 `main "$@"`；被 `source` 引入时不启动菜单。
 
 `main "$@"` 按以下顺序执行 3 步：
 
 ### 1. 运行模式与命令行参数解析（`init_runtime_mode "$@"`，L63-L93）
 - `--help` / `-h`：调用 `show_help` 打印帮助信息后 `exit 0`。
-- `--version` / `-v`：打印 `debian12menu.sh v1.3.0` 后 `exit 0`。
+- `--version` / `-v`：打印 `debian.sh v1.8.1` 后 `exit 0`。
 - `--preview` / `-p`：强制设置 `PREVIEW_MODE=1`，打印：`【本地预览模式】已通过 --preview 参数启用纯菜单 UI 预览模式（仅模拟提示，不修改系统）。`
 - 其他未知参数：打印 `提示：已忽略未知参数 '<参数>'（使用 --help 查看支持的参数）。` 并继续。
 - **非 Linux 自动降级**：若未传 `--preview` 且 `uname -s` 结果不为 `Linux`，自动设 `PREVIEW_MODE=1`，打印：`【本地预览模式】检测到非 Linux 环境 (<os_name>)，已自动进入纯菜单 UI 预览模式。` 及 `所有各级菜单可正常交互跳转，点击具体功能仅打印模拟提示，不会修改本机系统。`
@@ -33,7 +33,7 @@
 - **安全读取输入（`read_menu_choice`，L31-L43）**：底层 `read -rp "$prompt" raw_input`，自动剔除 Windows `\r` 与首尾空白；遇 EOF 返回非 0（主菜单遇 EOF 执行 `exit 0`，子菜单遇 EOF 执行 `return 0`）。
 - **预览模式拦截（`run_or_preview`，L96-L104）**：当 `PREVIEW_MODE == 1` 时，所有叶子功能不执行真实逻辑，仅打印 `【预览模式】模拟执行：<标签>（正式部署到 Debian 12 VPS 后将执行真实业务逻辑，当前不会修改本机系统）`。
 - **暂停返回（`pause_and_continue`，L25-L28）**：输出空行并等待 `read -rp "按回车键继续..." _ || true`，之后重绘当前所在菜单。
-- **远程脚本统一执行器（`run_remote_script`，L115-L156）**：`mktemp /tmp/debian12menu_remote.XXXXXX.sh` → 优先 `curl -fsSL "$url" -o "$tmp"` / 兜底 `wget -qO "$tmp" "$url"` → 非空校验 → `bash -n "$tmp"` 语法校验 → 独立子 Shell `( bash "$tmp" "$@" )` → `rm -f "$tmp"` 自动清理。
+- **远程脚本统一执行器（`run_remote_script`，L115-L156）**：`mktemp /tmp/debian_menu_remote.XXXXXX.sh` → 优先 `curl -fsSL "$url" -o "$tmp"` / 兜底 `wget -qO "$tmp" "$url"` → 非空校验 → `bash -n "$tmp"` 语法校验 → 独立子 Shell `( bash "$tmp" "$@" )` → `rm -f "$tmp"` 自动清理。
 
 ---
 
@@ -125,7 +125,7 @@
 #### 节点 `1 -> 1 -> 1`：`1. IP质量体检脚本(IPv4、IPv6)`（`check_ip_quality_checkplace`）
 - **前置校验与用户交互**：校验 root 权限（`require_root`）；无额外交互输入。
 - **核心执行动作/命令原文**：
-  `run_remote_script "1.1.1 IP质量体检脚本(IPv4、IPv6)" "https://Check.Place" -I`（内部下载至 `/tmp/debian12menu_remote.XXXXXX.sh` 校验后子 Shell 执行 `bash "$tmp" -I` 并清理）
+  `run_remote_script "1.1.1 IP质量体检脚本(IPv4、IPv6)" "https://Check.Place" -I`（内部下载至 `/tmp/debian_menu_remote.XXXXXX.sh` 校验后子 Shell 执行 `bash "$tmp" -I` 并清理）
 - **执行结果反馈**：执行前打印 `[1.1.1] 正在运行 IP质量体检脚本(IPv4、IPv6)...`；下载/依赖/语法异常由 `run_remote_script` 输出红色报错；无快捷指令提醒；结束后调用 `pause_and_continue`（`按回车键继续...`）返回 `1.1 IP质量、解锁 菜单`。
 
 #### 节点 `1 -> 1 -> 2`：`2. iplense 检测 (IPv4)`（`check_ip_quality_iplense`）

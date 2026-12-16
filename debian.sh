@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # Debian 12/13 VPS 综合运维管理脚本
-# 文件名: debian12menu.sh
+# 文件名: debian.sh
 # 快捷指令: /usr/local/bin/debian
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.8.0"
+SCRIPT_VERSION="1.8.1"
 SHORTCUT_PATH="/usr/local/bin/debian"
-REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian12menu/main/debian12menu.sh"
+REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian/main/debian.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
 PREVIEW_MODE=0
 _SSH_ACTIVE_BACKUP_DIR=""
@@ -72,7 +72,7 @@ init_runtime_mode() {
                 exit 0
                 ;;
             --version|-v)
-                echo "debian12menu.sh v${SCRIPT_VERSION}"
+                echo "debian.sh v${SCRIPT_VERSION}"
                 exit 0
                 ;;
             --preview|-p)
@@ -121,7 +121,7 @@ run_remote_script() {
     shift 2
 
     local tmp
-    tmp="$(mktemp /tmp/debian12menu_remote.XXXXXX.sh)" || {
+    tmp="$(mktemp /tmp/debian_menu_remote.XXXXXX.sh)" || {
         echo -e "${RED}${label}：创建临时文件失败。${PLAIN}"
         return 1
     }
@@ -266,7 +266,7 @@ ssh_trap_rollback() {
 
 backup_ssh_configs() {
     local backup_dir
-    backup_dir="$(mktemp -d /tmp/debian12menu_ssh_bak.XXXXXX)" || return 1
+    backup_dir="$(mktemp -d /tmp/debian_menu_ssh_bak.XXXXXX)" || return 1
 
     if [[ -f /etc/ssh/sshd_config ]]; then
         cp -a /etc/ssh/sshd_config "$backup_dir/sshd_config" || { rm -rf "$backup_dir"; return 1; }
@@ -372,9 +372,9 @@ apply_ssh_auth_mode_conf() {
     done
 
     local tmp_auth=""
-    tmp_auth="$(mktemp /tmp/debian12menu_sshauth.XXXXXX 2>/dev/null)" || return 1
+    tmp_auth="$(mktemp /tmp/debian_menu_sshauth.XXXXXX 2>/dev/null)" || return 1
     cat > "$tmp_auth" <<EOF
-# Managed by debian12menu.sh - SSH Auth Mode
+# Managed by debian.sh - SSH Auth Mode
 PubkeyAuthentication ${pubkey_val}
 PasswordAuthentication ${pass_val}
 PermitRootLogin ${root_login_val}
@@ -1028,7 +1028,7 @@ config_change_hostname() {
         fi
 
         local tmp_hosts=""
-        tmp_hosts="$(mktemp /tmp/debian12menu_hosts.XXXXXX 2>/dev/null)" || {
+        tmp_hosts="$(mktemp /tmp/debian_menu_hosts.XXXXXX 2>/dev/null)" || {
             echo -e "${YELLOW}警告：创建临时文件失败，请手动检查 /etc/hosts 中的主机名映射。${PLAIN}"
             echo -e "${GREEN}系统名称已成功修改为: ${NEW_HOSTNAME}（新开 SSH 会话或重新登录后命令行前缀即可生效）${PLAIN}"
             return 0
@@ -1597,7 +1597,7 @@ config_ssh_whitelist() {
                 case "${clear_confirm,,}" in
                     y|yes)
                         local del_bak=""
-                        del_bak="$(mktemp /tmp/debian12menu_sshwl_del.XXXXXX 2>/dev/null)" || del_bak=""
+                        del_bak="$(mktemp /tmp/debian_menu_sshwl_del.XXXXXX 2>/dev/null)" || del_bak=""
                         [[ -n "$del_bak" ]] && cp -a "$wl_file" "$del_bak" 2>/dev/null || true
                         rm -f "$wl_file"
                         if sshd -t 2>&1 && reload_or_restart_ssh_service; then
@@ -1866,7 +1866,7 @@ config_ssh_whitelist() {
 
     # 6. 生成多行分段注释格式的临时配置文件并展示完整预览
     local tmp_wl=""
-    tmp_wl="$(mktemp /tmp/debian12menu_sshwl.XXXXXX 2>/dev/null)" || {
+    tmp_wl="$(mktemp /tmp/debian_menu_sshwl.XXXXXX 2>/dev/null)" || {
         echo -e "${RED}错误：创建临时文件失败。${PLAIN}"
         return 1
     }
@@ -1921,7 +1921,7 @@ config_ssh_whitelist() {
     _SSH_WL_BACKUP_FILE=""
     if [[ -f "$wl_file" ]]; then
         _SSH_WL_HAD_PREV=1
-        _SSH_WL_BACKUP_FILE="$(mktemp /tmp/debian12menu_sshwl_bak.XXXXXX 2>/dev/null)" || {
+        _SSH_WL_BACKUP_FILE="$(mktemp /tmp/debian_menu_sshwl_bak.XXXXXX 2>/dev/null)" || {
             rm -f "$tmp_wl"
             echo -e "${RED}错误：创建原白名单备份失败，已中止写入。${PLAIN}"
             return 1
@@ -2463,7 +2463,7 @@ system_nftables_forward() {
 
     local rule_file="/etc/nftables.d/hy2_nat.nft"
     cat > "$rule_file" <<EOF
-# Managed by debian12menu.sh - UDP Port Hopping NAT
+# Managed by debian.sh - UDP Port Hopping NAT
 table inet hy2_nat
 delete table inet hy2_nat
 
@@ -3678,7 +3678,7 @@ wg_configure_nat() {
     }
 
     cat > "$nat_file" <<EOF
-# Managed by debian12menu.sh - WireGuard Server NAT
+# Managed by debian.sh - WireGuard Server NAT
 table inet wg_nat
 delete table inet wg_nat
 
@@ -4424,6 +4424,82 @@ _ipv4_in_cidr() {
     (( (ip_int & mask) == (net_int & mask) ))
 }
 
+# 将 IPv6 地址展开为 8 组十进制 16-bit 整数（支持 :: 压缩、大小写与末段 IPv4 映射）
+_expand_ipv6_hextets() {
+    local addr="${1%%%*}"
+    local __out_arr="$2"
+    [[ -n "$addr" && "$addr" == *:* ]] || return 1
+
+    # 处理 IPv4 映射末段（如 ::ffff:192.0.2.1）
+    if [[ "$addr" == *.* ]]; then
+        local v4_part="${addr##*:}"
+        is_valid_ipv4 "$v4_part" || return 1
+        local IFS='.'
+        local -a v4_octs=()
+        read -ra v4_octs <<< "$v4_part"
+        local hi=$(( (10#${v4_octs[0]} << 8) | 10#${v4_octs[1]} ))
+        local lo=$(( (10#${v4_octs[2]} << 8) | 10#${v4_octs[3]} ))
+        addr="${addr%:*}:$(printf '%x:%x' "$hi" "$lo")"
+    fi
+
+    local -a left_parts=() right_parts=() expanded=()
+    if [[ "$addr" == *"::"* ]]; then
+        local left="${addr%%::*}"
+        local right="${addr#*::}"
+        # 禁止出现多个 ::
+        [[ "$right" == *"::"* ]] && return 1
+        local IFS=':'
+        [[ -n "$left" ]] && read -ra left_parts <<< "$left"
+        [[ -n "$right" ]] && read -ra right_parts <<< "$right"
+        local missing=$(( 8 - ${#left_parts[@]} - ${#right_parts[@]} ))
+        (( missing >= 1 )) || return 1
+        expanded=("${left_parts[@]}")
+        local k=0
+        for (( k = 0; k < missing; k++ )); do
+            expanded+=("0")
+        done
+        expanded+=("${right_parts[@]}")
+    else
+        local IFS=':'
+        read -ra expanded <<< "$addr"
+    fi
+
+    (( ${#expanded[@]} == 8 )) || return 1
+    local -a nums=()
+    local seg=""
+    for seg in "${expanded[@]}"; do
+        [[ "$seg" =~ ^[0-9a-fA-F]{1,4}$ ]] || return 1
+        nums+=( $(( 16#$seg )) )
+    done
+    eval "${__out_arr}=(\"\${nums[@]}\")"
+    return 0
+}
+
+# 判断 IPv6 地址是否落入指定 IPv6 CIDR 网段（/0 ~ /128，纯 Bash 16-bit 分段位运算）
+_ipv6_in_cidr() {
+    local ip="$1"
+    local cidr="$2"
+    local net="${cidr%/*}"
+    local prefix="${cidr#*/}"
+    [[ "$prefix" =~ ^[0-9]+$ ]] && (( prefix >= 0 && prefix <= 128 )) || return 1
+
+    local -a ip_h=() net_h=()
+    _expand_ipv6_hextets "$ip" ip_h || return 1
+    _expand_ipv6_hextets "$net" net_h || return 1
+
+    local full_segs=$(( prefix / 16 ))
+    local rem_bits=$(( prefix % 16 ))
+    local i=0
+    for (( i = 0; i < full_segs; i++ )); do
+        (( ip_h[i] == net_h[i] )) || return 1
+    done
+    if (( rem_bits > 0 )); then
+        local mask=$(( (0xFFFF << (16 - rem_bits)) & 0xFFFF ))
+        (( (ip_h[full_segs] & mask) == (net_h[full_segs] & mask) )) || return 1
+    fi
+    return 0
+}
+
 # 5.2 / 2.3.5 查看 SSH 登录日志（最近 20 条登录成功记录，7 列动态制表符对齐 + 白名单 CIDR/备注关联）
 show_ssh_login_logs() {
     require_root || return 1
@@ -4433,11 +4509,19 @@ show_ssh_login_logs() {
         return 1
     fi
 
-    local raw_logs=""
-    raw_logs="$(journalctl -u ssh -o short-iso --no-pager 2>/dev/null | grep 'Accepted ' | tail -n 20 || true)"
-    if [[ -z "$raw_logs" ]]; then
-        raw_logs="$(journalctl -u sshd -o short-iso --no-pager 2>/dev/null | grep 'Accepted ' | tail -n 20 || true)"
+    local raw_logs="" unit="" has_jctl_grep=0
+    if journalctl --help 2>/dev/null | grep -qE '(^|[[:space:]])-g,'; then
+        has_jctl_grep=1
     fi
+    for unit in ssh sshd; do
+        if (( has_jctl_grep )); then
+            raw_logs="$(journalctl -u "$unit" -o short-iso --no-pager -g 'Accepted ' -n 20 2>/dev/null || true)"
+            raw_logs="$(printf '%s\n' "$raw_logs" | grep 'Accepted ' || true)"
+        else
+            raw_logs="$(journalctl -u "$unit" -o short-iso --no-pager 2>/dev/null | grep 'Accepted ' | tail -n 20 || true)"
+        fi
+        [[ -n "$raw_logs" ]] && break
+    done
 
     if [[ -z "$raw_logs" ]]; then
         echo -e "${YELLOW}暂无 SSH 登录成功记录${PLAIN}"
@@ -4585,13 +4669,25 @@ show_ssh_login_logs() {
                     continue
                 fi
 
-                # 校验单 IP 或 CIDR 网段匹配
-                if [[ "$wh" == "*" || "$wh" == "$src_ip" || ( "$wh" == "::/0" && "$src_ip" == *:* ) ]]; then
+                # 校验单 IP 或 IPv4/IPv6 CIDR 网段匹配
+                if [[ "$wh" == "*" || "$wh" == "$src_ip" ]]; then
                     matched=1
                     matched_note="$wn"
                     break
                 elif is_valid_ipv4 "$src_ip" && is_valid_ipv4_cidr "$wh"; then
                     if _ipv4_in_cidr "$src_ip" "$wh"; then
+                        matched=1
+                        matched_note="$wn"
+                        break
+                    fi
+                elif [[ "$src_ip" == *:* && "$wh" == *:*/* ]]; then
+                    if _ipv6_in_cidr "$src_ip" "$wh"; then
+                        matched=1
+                        matched_note="$wn"
+                        break
+                    fi
+                elif [[ "$src_ip" == *:* && "$wh" == *:* && "$wh" != */* ]]; then
+                    if _ipv6_in_cidr "$src_ip" "${wh}/128"; then
                         matched=1
                         matched_note="$wn"
                         break

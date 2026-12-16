@@ -1,6 +1,6 @@
 # 更新日志与开发进度 (`CHANGELOG.md`)
 
-> 本文件用于归档 `debian12menu.sh` 的完整版本迭代历史与各功能模块开发进度。
+> 本文件用于归档 `debian.sh`（原 `debian12menu.sh`）的完整版本迭代历史与各功能模块开发进度。
 > **维护约定**：后续每次功能升级、文案调整或问题修复，更新日志与开发进度统一追加至本文件（交互逻辑变更同步更新 [LOGIC_TREE.md](./LOGIC_TREE.md)），不再写入 `README.md`。
 
 ---
@@ -61,6 +61,13 @@
 
 ## 二、完整版本迭代记录
 
+- **v1.8.1** (`2026-12-17`)
+  - **仓库迁移与主脚本更名**：仓库正式迁移至 `https://github.com/365uncle/debian`，主脚本文件由 `debian12menu.sh` 更名为 `debian.sh`（一键运行与自更新地址同步变更为 `https://raw.githubusercontent.com/365uncle/debian/main/debian.sh`；`REBOOT_CRON_TAG="# debian12menu-auto-reboot"` 保持原值以向后兼容旧机器已写入的定时重启任务）。
+  - **老版本迁移指引（AG01）**：在 `README.md` 快速开始区域新增醒目迁移提示，指引原 `debian12menu.sh` 老用户重新执行一次新的一键命令即可自动覆盖迁移 `/usr/local/bin/debian`（后续可正常使用菜单 `9` 自更新）。
+  - **SSH 登录日志巡检增强（AF01 / AF03）**：
+    - 新增纯 Bash `_expand_ipv6_hextets()` 与 `_ipv6_in_cidr()`，白名单命中判定现已完整支持 IPv6 CIDR（`/0`~`/128`）及 IPv6 单地址缩写归一化对比，修复 IPv6 网段登录被误标为红色「否」的问题。
+    - 优先探测 `journalctl -g` 支持并直接使用 `journalctl -u <unit> -o short-iso --no-pager -g 'Accepted ' -n 20` 加速大日志检索（不支持 `-g` 时自动回退 `grep | tail -n 20`）。
+  - 同步更新 `README.md` 开源主页至 `v1.8.1`（补齐 `2.3.5`、`5.2 查看 SSH 登录日志` 菜单项、版本徽章与核心亮点），同步更新 `LOGIC_TREE.md`。
 - **v1.8.0** (`2026-12-16`)
   - 新增 **SSH 登录日志巡检** 功能（`show_ssh_login_logs` 与 `_ipv4_in_cidr`），同时整合进【5. 快捷检查类 -> `2. 查看 SSH 登录日志`】与【2. 配置类 -> 3. SSH相关 -> `5. 查看 SSH 登录日志`】双入口：
     - 提取 `journalctl -u ssh -o short-iso --no-pager` 最近 20 条 `Accepted ` 登录成功记录（兼容 Debian 12 `sshd[PID]` 与 Debian 13 `sshd-session[PID]`，无记录时友好提示 `暂无 SSH 登录成功记录`）。
