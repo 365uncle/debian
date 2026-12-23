@@ -6,7 +6,7 @@
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.8.1"
+SCRIPT_VERSION="1.9.0"
 SHORTCUT_PATH="/usr/local/bin/debian"
 REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian/main/debian.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
@@ -4510,7 +4510,7 @@ show_ssh_login_logs() {
     fi
 
     local raw_logs="" unit="" has_jctl_grep=0
-    if journalctl --help 2>/dev/null | grep -qE '(^|[[:space:]])-g,'; then
+    if journalctl --help 2>/dev/null | grep -qE '(^|[[:space:]])-g([,[:space:]]|$)'; then
         has_jctl_grep=1
     fi
     for unit in ssh sshd; do
@@ -4717,6 +4717,542 @@ show_ssh_login_logs() {
     echo -e "${CYAN}=====================================================================${PLAIN}"
 }
 
+# ---------- 5.3 iperf3 网络测速 模块 ----------
+
+# 校验单个端口号（1-65535 纯数字）
+_iperf3_validate_port() {
+    local p="$1"
+    [[ "$p" =~ ^[0-9]+$ ]] && (( 10#$p >= 1 && 10#$p <= 65535 ))
+}
+
+# 校验目标服务器 IP 或域名（禁止空白、特殊字符及以 '-' 开头防止参数注入）
+_iperf3_validate_host() {
+    local h="$1"
+    [[ -n "$h" && "$h" != -* && "$h" =~ ^[A-Za-z0-9.:_-]+$ ]]
+}
+
+# 通用依赖检测：检查 iperf3 是否已安装，未安装时引导安装
+_ensure_iperf3_installed() {
+    if command -v iperf3 >/dev/null 2>&1; then
+        return 0
+    fi
+
+    local ans=""
+    read_menu_choice "未检测到 iperf3，是否自动安装？(y/n): " ans || return 1
+    case "$ans" in
+        y|Y)
+            require_root || return 1
+            _check_and_fix_dpkg_grub || true
+            echo -e "${CYAN}正在更新软件源并安装 iperf3...${PLAIN}"
+            if ! apt-get update || ! DEBIAN_FRONTEND=noninteractive apt-get install -y iperf3; then
+                echo -e "${RED}安装 iperf3 失败，请检查软件源或网络连接状态。${PLAIN}"
+                return 1
+            fi
+            if ! command -v iperf3 >/dev/null 2>&1; then
+                echo -e "${RED}安装完成后仍未检测到 iperf3 命令，请检查系统环境。${PLAIN}"
+                return 1
+            fi
+            echo -e "${GREEN}iperf3 安装成功：$(iperf3 --version 2>/dev/null | head -n 1)${PLAIN}"
+            return 0
+            ;;
+        *)
+            echo -e "${YELLOW}已取消安装 iperf3。${PLAIN}"
+            return 1
+            ;;
+    esac
+}
+
+# 5.3.4 安装 / 检查 iperf3
+iperf3_check_or_install() {
+    if command -v iperf3 >/dev/null 2>&1; then
+        local ver=""
+        ver="$(iperf3 --version 2>/dev/null | head -n 1)"
+        echo -e "${GREEN}iperf3 已安装，当前版本：${ver:-未知}${PLAIN}"
+        return 0
+    fi
+    _ensure_iperf3_installed
+}
+
+# 解析 iperf3 TCP 输出的汇总行（兼容单线程与多线程 [SUM]，提取 Bitrate 与 Retr）
+# 输出格式："<bitrate>\t<retr>"（失败时输出 "测速失败\t-"）
+_parse_iperf3_tcp_summary() {
+    local log_file="$1"
+    if [[ ! -s "$log_file" ]]; then
+        printf '%s\t%s\n' "测速失败" "-"
+        return 0
+    fi
+
+    awk '
+    function parse_line(line,    n, a, i, br, rt) {
+        n = split(line, a, /[[:space:]]+/)
+        br = ""
+        rt = ""
+        for (i = 1; i <= n; i++) {
+            if (a[i] ~ /bits\/sec$/ && i > 1) {
+                br = a[i-1] " " a[i]
+                if (i + 1 <= n && a[i+1] ~ /^[0-9]+$/) {
+                    rt = a[i+1]
+                }
+                break
+            }
+        }
+        return br SUBSEP rt
+    }
+    /sender[[:space:]]*$/ {
+        res = parse_line($0)
+        split(res, parts, SUBSEP)
+        if ($0 ~ /^\[SUM\]/) {
+            sum_s_br = parts[1]; sum_s_rt = parts[2]; has_sum_s = 1
+        } else {
+            s_br = parts[1]; s_rt = parts[2]; has_s = 1
+        }
+    }
+    /receiver[[:space:]]*$/ {
+        res = parse_line($0)
+        split(res, parts, SUBSEP)
+        if ($0 ~ /^\[SUM\]/) {
+            sum_r_br = parts[1]; has_sum_r = 1
+        } else {
+            r_br = parts[1]; has_r = 1
+        }
+    }
+    END {
+        br = ""; rt = ""
+        if (has_sum_s) {
+            br = sum_s_br; rt = sum_s_rt
+            if (br == "" && has_sum_r) br = sum_r_br
+        } else if (has_s) {
+            br = s_br; rt = s_rt
+            if (br == "" && has_r) br = r_br
+        } else if (has_sum_r) {
+            br = sum_r_br
+        } else if (has_r) {
+            br = r_br
+        }
+        if (br == "") {
+            print "测速失败\t-"
+        } else {
+            if (rt == "") rt = "-"
+            print br "\t" rt
+        }
+    }
+    ' "$log_file"
+}
+
+# 根据平均带宽与重传次数生成带颜色的质量评估文案
+_iperf3_format_quality() {
+    local bitrate="$1"
+    local retr="$2"
+    if [[ "$bitrate" == "测速失败" ]]; then
+        printf '%b' "${RED}连接失败/中断${PLAIN}"
+    elif [[ "$retr" =~ ^[0-9]+$ ]]; then
+        if (( 10#$retr <= 50 )); then
+            printf '%b' "${GREEN}极佳/正常${PLAIN}"
+        elif (( 10#$retr <= 500 )); then
+            printf '%b' "${YELLOW}轻微拥塞${PLAIN}"
+        else
+            printf '%b' "${RED}明显重传/丢包${PLAIN}"
+        fi
+    else
+        printf '%b' "${YELLOW}未上报重传${PLAIN}"
+    fi
+}
+
+# 5.3.1 作为服务端启动（等待对方连入测速）
+iperf3_run_server() {
+    _ensure_iperf3_installed || return 1
+
+    local port_input="" listen_port="5201"
+    while true; do
+        read_menu_choice "请输入监听端口（直接回车默认 5201，输入 0 取消）: " port_input || return 0
+        if [[ "$port_input" == "0" ]]; then
+            echo -e "${YELLOW}已取消启动服务端。${PLAIN}"
+            return 0
+        elif [[ -z "$port_input" ]]; then
+            listen_port="5201"
+            break
+        elif _iperf3_validate_port "$port_input"; then
+            listen_port="$(( 10#$port_input ))"
+            break
+        fi
+        echo -e "${RED}端口无效：请输入 1-65535 之间的纯数字。${PLAIN}"
+    done
+
+    local local_ip=""
+    if command -v curl >/dev/null 2>&1; then
+        local_ip="$(curl -fsS4 --max-time 3 https://ifconfig.me 2>/dev/null | tr -d '\r\n' || true)"
+    fi
+    if [[ -z "$local_ip" ]] && command -v hostname >/dev/null 2>&1; then
+        local_ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+    fi
+    [[ -z "$local_ip" ]] && local_ip="（未能自动获取，请手动确认本机 IP）"
+
+    echo ""
+    echo -e "${CYAN}==================== iperf3 服务端信息 ====================${PLAIN}"
+    echo -e "  本机 IP  : ${GREEN}${local_ip}${PLAIN}"
+    echo -e "  监听端口 : ${GREEN}${listen_port}${PLAIN}"
+    echo -e "${YELLOW}请确保防火墙/安全组已放行 TCP ${listen_port}（如需 UDP 测速请一并放行 UDP）${PLAIN}"
+    echo -e "${YELLOW}测速完成后按 Ctrl+C 停止服务端并返回菜单${PLAIN}"
+    echo -e "${CYAN}===========================================================${PLAIN}"
+    echo ""
+
+    trap ':' INT QUIT
+    ( trap - INT QUIT; exec iperf3 -s -p "$listen_port" ) || true
+    trap - INT QUIT
+
+    echo ""
+    echo -e "${GREEN}iperf3 服务端已停止。${PLAIN}"
+}
+
+# 5.3.2 作为客户端测速（一键双向：上传 + 下载）
+iperf3_client_bidir() {
+    _ensure_iperf3_installed || return 1
+
+    local target_host=""
+    while true; do
+        read_menu_choice "请输入目标服务器 IP 或域名（必填，输入 0 取消）: " target_host || return 0
+        if [[ "$target_host" == "0" ]]; then
+            echo -e "${YELLOW}已取消本次测速。${PLAIN}"
+            return 0
+        elif _iperf3_validate_host "$target_host"; then
+            break
+        fi
+        echo -e "${RED}输入无效：请输入合法的 IP 地址或域名（不能为空或含非法字符）。${PLAIN}"
+    done
+
+    local port_input="" target_port="5201"
+    while true; do
+        read_menu_choice "请输入目标端口（直接回车默认 5201）: " port_input || return 0
+        if [[ -z "$port_input" ]]; then
+            target_port="5201"
+            break
+        elif _iperf3_validate_port "$port_input"; then
+            target_port="$(( 10#$port_input ))"
+            break
+        fi
+        echo -e "${RED}端口无效：请输入 1-65535 之间的纯数字。${PLAIN}"
+    done
+
+    local up_log="" down_log=""
+    up_log="$(mktemp /tmp/debian_menu_iperf3_up.XXXXXX 2>/dev/null)" || {
+        echo -e "${RED}创建临时日志文件失败。${PLAIN}"
+        return 1
+    }
+    down_log="$(mktemp /tmp/debian_menu_iperf3_down.XXXXXX 2>/dev/null)" || {
+        rm -f "$up_log"
+        echo -e "${RED}创建临时日志文件失败。${PLAIN}"
+        return 1
+    }
+
+    echo ""
+    echo -e "${CYAN}[1/2] 正在执行上传（上行）测速：iperf3 -c ${target_host} -p ${target_port} -t 10${PLAIN}"
+    echo -e "${YELLOW}提示：按 Ctrl+C 可随时中断测速并返回菜单。${PLAIN}"
+    echo "----------------------------------------"
+    local up_rc=0 down_rc=0
+    trap ':' INT QUIT
+    ( trap - INT QUIT; iperf3 -c "$target_host" -p "$target_port" -t 10 2>&1 ) | tee "$up_log"
+    up_rc=${PIPESTATUS[0]}
+    trap - INT QUIT
+    if (( up_rc == 130 || up_rc == 131 )); then
+        rm -f "$up_log" "$down_log"
+        echo ""
+        echo -e "${YELLOW}已检测到 Ctrl+C 中断，停止本次双向测速。${PLAIN}"
+        return 0
+    fi
+
+    echo ""
+    echo -e "${CYAN}[2/2] 正在执行下载（下行）测速：iperf3 -c ${target_host} -p ${target_port} -t 10 -R${PLAIN}"
+    echo "----------------------------------------"
+    trap ':' INT QUIT
+    ( trap - INT QUIT; iperf3 -c "$target_host" -p "$target_port" -t 10 -R 2>&1 ) | tee "$down_log"
+    down_rc=${PIPESTATUS[0]}
+    trap - INT QUIT
+    if (( down_rc == 130 || down_rc == 131 )); then
+        rm -f "$up_log" "$down_log"
+        echo ""
+        echo -e "${YELLOW}已检测到 Ctrl+C 中断，停止本次双向测速。${PLAIN}"
+        return 0
+    fi
+
+    local up_parsed="" down_parsed=""
+    local up_br="" up_retr="" down_br="" down_retr=""
+    up_parsed="$(_parse_iperf3_tcp_summary "$up_log")"
+    down_parsed="$(_parse_iperf3_tcp_summary "$down_log")"
+    rm -f "$up_log" "$down_log"
+
+    IFS=$'\t' read -r up_br up_retr <<< "$up_parsed"
+    IFS=$'\t' read -r down_br down_retr <<< "$down_parsed"
+
+    local up_qual="" down_qual=""
+    up_qual="$(_iperf3_format_quality "$up_br" "$up_retr")"
+    down_qual="$(_iperf3_format_quality "$down_br" "$down_retr")"
+
+    local summary_table=""
+    summary_table+=$'测试方向\t平均带宽\t重传次数(Retr)\t质量评估\n'
+    summary_table+=$'------------------\t--------------\t--------------\t--------------\n'
+    summary_table+="上传 (本机->对端)"$'\t'"${up_br}"$'\t'"${up_retr}"$'\t'"${up_qual}"$'\n'
+    summary_table+="下载 (对端->本机)"$'\t'"${down_br}"$'\t'"${down_retr}"$'\t'"${down_qual}"$'\n'
+
+    echo ""
+    echo -e "${CYAN}==================== iperf3 双向测速结果汇总 ====================${PLAIN}"
+    if command -v column >/dev/null 2>&1; then
+        printf '%b' "$summary_table" | column -t -s $'\t'
+    else
+        printf '%b' "$summary_table"
+    fi
+    echo -e "${CYAN}=================================================================${PLAIN}"
+}
+
+# 5.3.3 自定义参数高级测速（指定端口 / 多线程 / UDP）
+iperf3_client_custom() {
+    _ensure_iperf3_installed || return 1
+
+    # 1. 目标服务器
+    local target_host=""
+    while true; do
+        read_menu_choice "请输入目标服务器 IP 或域名（必填，输入 0 取消）: " target_host || return 0
+        if [[ "$target_host" == "0" ]]; then
+            echo -e "${YELLOW}已取消本次测速。${PLAIN}"
+            return 0
+        elif _iperf3_validate_host "$target_host"; then
+            break
+        fi
+        echo -e "${RED}输入无效：请输入合法的 IP 地址或域名。${PLAIN}"
+    done
+
+    # 2. 目标端口
+    local port_input="" target_port="5201"
+    while true; do
+        read_menu_choice "请输入目标端口（直接回车默认 5201）: " port_input || return 0
+        if [[ -z "$port_input" ]]; then
+            target_port="5201"
+            break
+        elif _iperf3_validate_port "$port_input"; then
+            target_port="$(( 10#$port_input ))"
+            break
+        fi
+        echo -e "${RED}端口无效：请输入 1-65535 之间的纯数字。${PLAIN}"
+    done
+
+    # 3. 测试协议（TCP / UDP）
+    echo ""
+    echo -e "${CYAN}请选择测试协议：${PLAIN}"
+    echo "  1. TCP（默认）"
+    echo "  2. UDP"
+    local proto_choice="" proto="tcp" udp_bw="100M"
+    while true; do
+        read_menu_choice "请输入选项 [1-2]（直接回车默认 1）: " proto_choice || return 0
+        case "$proto_choice" in
+            ""|1)
+                proto="tcp"
+                break
+                ;;
+            2)
+                proto="udp"
+                local bw_input=""
+                while true; do
+                    read_menu_choice "请输入 UDP 目标带宽 -b（如 100M、500M、1G，直接回车默认 100M）: " bw_input || return 0
+                    if [[ -z "$bw_input" ]]; then
+                        udp_bw="100M"
+                        break
+                    elif [[ "$bw_input" =~ ^[0-9]+([.][0-9]+)?[KkMmGg]?$ ]]; then
+                        udp_bw="$bw_input"
+                        break
+                    fi
+                    echo -e "${RED}带宽格式无效，示例：100M、500M、1G 或 0（不限速）。${PLAIN}"
+                done
+                break
+                ;;
+            *)
+                echo -e "${RED}无效输入，请输入 1 或 2。${PLAIN}"
+                ;;
+        esac
+    done
+
+    # 4. 并发线程数 -P
+    local threads_input="" threads="1"
+    while true; do
+        read_menu_choice "请输入并发线程数 -P（1-128，直接回车默认 1）: " threads_input || return 0
+        if [[ -z "$threads_input" ]]; then
+            threads="1"
+            break
+        elif [[ "$threads_input" =~ ^[0-9]+$ ]] && (( 10#$threads_input >= 1 && 10#$threads_input <= 128 )); then
+            threads="$(( 10#$threads_input ))"
+            break
+        fi
+        echo -e "${RED}线程数无效：请输入 1-128 之间的整数。${PLAIN}"
+    done
+
+    # 5. 测试时长 -t
+    local dur_input="" duration="10"
+    while true; do
+        read_menu_choice "请输入测试时长 -t（秒，1-3600，直接回车默认 10）: " dur_input || return 0
+        if [[ -z "$dur_input" ]]; then
+            duration="10"
+            break
+        elif [[ "$dur_input" =~ ^[0-9]+$ ]] && (( 10#$dur_input >= 1 && 10#$dur_input <= 3600 )); then
+            duration="$(( 10#$dur_input ))"
+            break
+        fi
+        echo -e "${RED}时长无效：请输入 1-3600 之间的整数。${PLAIN}"
+    done
+
+    # 6. 测试方向
+    echo ""
+    echo -e "${CYAN}请选择测试方向：${PLAIN}"
+    echo "  1. 双向（先上行后下行，默认）"
+    echo "  2. 仅上传（本机 -> 对端）"
+    echo "  3. 仅下载（对端 -> 本机，-R）"
+    local dir_choice="" direction="bidir"
+    while true; do
+        read_menu_choice "请输入选项 [1-3]（直接回车默认 1）: " dir_choice || return 0
+        case "$dir_choice" in
+            ""|1) direction="bidir"; break ;;
+            2)    direction="up";    break ;;
+            3)    direction="down";  break ;;
+            *)    echo -e "${RED}无效输入，请输入 1-3 之间的数字。${PLAIN}" ;;
+        esac
+    done
+
+    local -a base_cmd=(iperf3 -c "$target_host" -p "$target_port" -P "$threads" -t "$duration")
+    if [[ "$proto" == "udp" ]]; then
+        base_cmd+=(-u -b "$udp_bw")
+    fi
+
+    echo ""
+    echo -e "${CYAN}即将执行自定义测速参数：${PLAIN}"
+    if [[ "$direction" == "bidir" || "$direction" == "up" ]]; then
+        echo -e "  上传命令：${GREEN}${base_cmd[*]}${PLAIN}"
+    fi
+    if [[ "$direction" == "bidir" || "$direction" == "down" ]]; then
+        echo -e "  下载命令：${GREEN}${base_cmd[*]} -R${PLAIN}"
+    fi
+    echo -e "${YELLOW}提示：按 Ctrl+C 可随时中断测速并返回菜单。${PLAIN}"
+
+    local up_log="" down_log=""
+    if [[ "$proto" == "tcp" ]]; then
+        up_log="$(mktemp /tmp/debian_menu_iperf3_cup.XXXXXX 2>/dev/null)" || up_log=""
+        down_log="$(mktemp /tmp/debian_menu_iperf3_cdown.XXXXXX 2>/dev/null)" || down_log=""
+    fi
+
+    local step_rc=0
+    if [[ "$direction" == "bidir" || "$direction" == "up" ]]; then
+        echo ""
+        echo -e "${CYAN}>>> 正在执行上传（本机 -> 对端）测速...${PLAIN}"
+        echo "----------------------------------------"
+        trap ':' INT QUIT
+        if [[ -n "$up_log" ]]; then
+            ( trap - INT QUIT; "${base_cmd[@]}" 2>&1 ) | tee "$up_log"
+            step_rc=${PIPESTATUS[0]}
+        else
+            ( trap - INT QUIT; exec "${base_cmd[@]}" )
+            step_rc=$?
+        fi
+        trap - INT QUIT
+        if (( step_rc == 130 || step_rc == 131 )); then
+            rm -f "${up_log:-}" "${down_log:-}"
+            echo ""
+            echo -e "${YELLOW}已检测到 Ctrl+C 中断，停止本次自定义测速。${PLAIN}"
+            return 0
+        fi
+    fi
+
+    if [[ "$direction" == "bidir" || "$direction" == "down" ]]; then
+        echo ""
+        echo -e "${CYAN}>>> 正在执行下载（对端 -> 本机）测速...${PLAIN}"
+        echo "----------------------------------------"
+        trap ':' INT QUIT
+        if [[ -n "$down_log" ]]; then
+            ( trap - INT QUIT; "${base_cmd[@]}" -R 2>&1 ) | tee "$down_log"
+            step_rc=${PIPESTATUS[0]}
+        else
+            ( trap - INT QUIT; exec "${base_cmd[@]}" -R )
+            step_rc=$?
+        fi
+        trap - INT QUIT
+        if (( step_rc == 130 || step_rc == 131 )); then
+            rm -f "${up_log:-}" "${down_log:-}"
+            echo ""
+            echo -e "${YELLOW}已检测到 Ctrl+C 中断，停止本次自定义测速。${PLAIN}"
+            return 0
+        fi
+    fi
+
+    # 若为 TCP 测速，附带输出精简汇总表
+    if [[ "$proto" == "tcp" ]]; then
+        local summary_table=""
+        summary_table+=$'测试方向\t平均带宽\t重传次数(Retr)\t质量评估\n'
+        summary_table+=$'------------------\t--------------\t--------------\t--------------\n'
+        if [[ ( "$direction" == "bidir" || "$direction" == "up" ) && -n "$up_log" ]]; then
+            local up_parsed="" up_br="" up_retr="" up_qual=""
+            up_parsed="$(_parse_iperf3_tcp_summary "$up_log")"
+            IFS=$'\t' read -r up_br up_retr <<< "$up_parsed"
+            up_qual="$(_iperf3_format_quality "$up_br" "$up_retr")"
+            summary_table+="上传 (本机->对端)"$'\t'"${up_br}"$'\t'"${up_retr}"$'\t'"${up_qual}"$'\n'
+        fi
+        if [[ ( "$direction" == "bidir" || "$direction" == "down" ) && -n "$down_log" ]]; then
+            local down_parsed="" down_br="" down_retr="" down_qual=""
+            down_parsed="$(_parse_iperf3_tcp_summary "$down_log")"
+            IFS=$'\t' read -r down_br down_retr <<< "$down_parsed"
+            down_qual="$(_iperf3_format_quality "$down_br" "$down_retr")"
+            summary_table+="下载 (对端->本机)"$'\t'"${down_br}"$'\t'"${down_retr}"$'\t'"${down_qual}"$'\n'
+        fi
+        echo ""
+        echo -e "${CYAN}==================== iperf3 自定义 TCP 测速汇总 ====================${PLAIN}"
+        if command -v column >/dev/null 2>&1; then
+            printf '%b' "$summary_table" | column -t -s $'\t'
+        else
+            printf '%b' "$summary_table"
+        fi
+        echo -e "${CYAN}====================================================================${PLAIN}"
+    fi
+    rm -f "${up_log:-}" "${down_log:-}"
+}
+
+# 5.3 iperf3 网络测速子菜单
+quick_iperf3_menu() {
+    while true; do
+        echo ""
+        echo -e "${CYAN}========================================${PLAIN}"
+        echo -e "${CYAN}        5.3 iperf3 网络测速 菜单        ${PLAIN}"
+        echo -e "${CYAN}========================================${PLAIN}"
+        echo "  1. 作为服务端启动（等待对方连入测速）"
+        echo "  2. 作为客户端测速（一键双向：上传 + 下载）"
+        echo "  3. 自定义参数高级测速（指定端口 / 多线程 / UDP）"
+        echo "  4. 安装 / 检查 iperf3"
+        echo "----------------------------------------"
+        echo "  0. 返回快捷检查类菜单"
+        echo -e "${CYAN}========================================${PLAIN}"
+        local ipf_choice=""
+        read_menu_choice "请输入选项 [0-4]: " ipf_choice || return 0
+
+        case "$ipf_choice" in
+            1)
+                run_or_preview "5.3.1 iperf3 作为服务端启动" iperf3_run_server
+                pause_and_continue
+                ;;
+            2)
+                run_or_preview "5.3.2 iperf3 客户端一键双向测速" iperf3_client_bidir
+                pause_and_continue
+                ;;
+            3)
+                run_or_preview "5.3.3 iperf3 自定义参数高级测速" iperf3_client_custom
+                pause_and_continue
+                ;;
+            4)
+                run_or_preview "5.3.4 安装 / 检查 iperf3" iperf3_check_or_install
+                pause_and_continue
+                ;;
+            0)
+                return 0
+                ;;
+            *)
+                echo -e "${RED}无效输入，请输入 0-4 之间的数字。${PLAIN}"
+                ;;
+        esac
+    done
+}
+
 # 5. 快捷检查类菜单
 menu_quick_check() {
     while true; do
@@ -4726,11 +5262,12 @@ menu_quick_check() {
         echo -e "${CYAN}========================================${PLAIN}"
         echo "  1. tcpdump抓包"
         echo "  2. 查看 SSH 登录日志"
+        echo "  3. iperf3 网络测速"
         echo "----------------------------------------"
         echo "  0. 返回主菜单"
         echo -e "${CYAN}========================================${PLAIN}"
         local qc_choice=""
-        read_menu_choice "请输入选项 [0-2]: " qc_choice || return 0
+        read_menu_choice "请输入选项 [0-3]: " qc_choice || return 0
 
         case "$qc_choice" in
             1)
@@ -4740,11 +5277,14 @@ menu_quick_check() {
                 run_or_preview "5.2 查看 SSH 登录日志" show_ssh_login_logs
                 pause_and_continue
                 ;;
+            3)
+                quick_iperf3_menu
+                ;;
             0)
                 return 0
                 ;;
             *)
-                echo -e "${RED}无效输入，请输入 0-2 之间的数字。${PLAIN}"
+                echo -e "${RED}无效输入，请输入 0-3 之间的数字。${PLAIN}"
                 ;;
         esac
     done

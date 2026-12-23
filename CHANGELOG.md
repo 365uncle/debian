@@ -56,11 +56,19 @@
 | :--- | :--- | :--- | :--- |
 | 5.1 | tcpdump抓包（三级子菜单：按端口 / 按协议 / 按源目地址 / 组合条件抓包） | `quick_tcpdump_menu` | ✅ 已完成 |
 | 5.2 | 查看 SSH 登录日志（最近 20 条成功记录，7 列对齐 + 白名单 CIDR/备注关联） | `show_ssh_login_logs` | ✅ 已完成 |
+| 5.3 | iperf3 网络测速（三级子菜单：服务端 / 一键双向客户端 / 自定义高级测速 / 安装检查） | `quick_iperf3_menu` | ✅ 已完成 |
 
 ---
 
 ## 二、完整版本迭代记录
 
+- **v1.9.0** (`2026-12-23`)
+  - 在【5. 快捷检查类】新增 **`3. iperf3 网络测速`** 子菜单（`quick_iperf3_menu`），包含 4 项完整引导功能：
+    - `1. 作为服务端启动`（`iperf3_run_server`）：默认 `5201` 端口校验、自动探测公网 IPv4（`ifconfig.me` + `hostname -I` 兜底）、防火墙放行提醒，前台运行 `iperf3 -s -p <端口>` 并优雅捕获 `Ctrl+C` 返回子菜单。
+    - `2. 作为客户端测速（一键双向：上传 + 下载）`（`iperf3_client_bidir`）：依次执行 `10s` 上传与 `-R` 下载，实时输出过程日志，结束后通过 `_parse_iperf3_tcp_summary` 解析 `sender`/`receiver` 带宽与重传数，以 `column -t -s $'\t'` 输出 4 列精简汇总表及三档颜色质量评估（`<=50` 极佳/正常、`51~500` 轻微拥塞、`>500` 明显重传/丢包）。
+    - `3. 自定义参数高级测速`（`iperf3_client_custom`）：支持自定义端口、TCP/UDP 协议（UDP 支持 `-b` 目标带宽）、并发线程 `-P`、时长 `-t` 及双向/单向方向选择；TCP 模式同步输出精简汇总表。
+    - `4. 安装 / 检查 iperf3`（`iperf3_check_or_install`）与通用前置检测（`_ensure_iperf3_installed`，内置 `_check_and_fix_dpkg_grub` 保护）。
+  - 同步更新 `LOGIC_TREE.md` 与 `CHANGELOG.md`（保持 `README.md` 首页不变）。
 - **v1.8.1** (`2026-12-17`)
   - **仓库迁移与主脚本更名**：仓库正式迁移至 `https://github.com/365uncle/debian`，主脚本文件由 `debian12menu.sh` 更名为 `debian.sh`（一键运行与自更新地址同步变更为 `https://raw.githubusercontent.com/365uncle/debian/main/debian.sh`；`REBOOT_CRON_TAG="# debian12menu-auto-reboot"` 保持原值以向后兼容旧机器已写入的定时重启任务）。
   - **老版本迁移指引（AG01）**：在 `README.md` 快速开始区域新增醒目迁移提示，指引原 `debian12menu.sh` 老用户重新执行一次新的一键命令即可自动覆盖迁移 `/usr/local/bin/debian`（后续可正常使用菜单 `9` 自更新）。
