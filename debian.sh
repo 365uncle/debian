@@ -6,7 +6,7 @@
 # ==============================================================================
 
 # ---------- 全局常量与配置 ----------
-SCRIPT_VERSION="1.9.0"
+SCRIPT_VERSION="1.9.1"
 SHORTCUT_PATH="/usr/local/bin/debian"
 REPO_RAW_URL="https://raw.githubusercontent.com/365uncle/debian/main/debian.sh"
 REBOOT_CRON_TAG="# debian12menu-auto-reboot"
@@ -4944,13 +4944,18 @@ iperf3_client_bidir() {
         return 1
     }
 
+    local -a flush_prefix=()
+    if command -v stdbuf >/dev/null 2>&1; then
+        flush_prefix=(stdbuf -oL)
+    fi
+
     echo ""
-    echo -e "${CYAN}[1/2] 正在执行上传（上行）测速：iperf3 -c ${target_host} -p ${target_port} -t 10${PLAIN}"
+    echo -e "${CYAN}[1/2] 正在执行上传（上行）测速：iperf3 -c ${target_host} -p ${target_port} -t 10 --forceflush${PLAIN}"
     echo -e "${YELLOW}提示：按 Ctrl+C 可随时中断测速并返回菜单。${PLAIN}"
     echo "----------------------------------------"
     local up_rc=0 down_rc=0
     trap ':' INT QUIT
-    ( trap - INT QUIT; iperf3 -c "$target_host" -p "$target_port" -t 10 2>&1 ) | tee "$up_log"
+    ( trap - INT QUIT; "${flush_prefix[@]}" iperf3 -c "$target_host" -p "$target_port" -t 10 --forceflush 2>&1 ) | tee "$up_log"
     up_rc=${PIPESTATUS[0]}
     trap - INT QUIT
     if (( up_rc == 130 || up_rc == 131 )); then
@@ -4961,10 +4966,10 @@ iperf3_client_bidir() {
     fi
 
     echo ""
-    echo -e "${CYAN}[2/2] 正在执行下载（下行）测速：iperf3 -c ${target_host} -p ${target_port} -t 10 -R${PLAIN}"
+    echo -e "${CYAN}[2/2] 正在执行下载（下行）测速：iperf3 -c ${target_host} -p ${target_port} -t 10 -R --forceflush${PLAIN}"
     echo "----------------------------------------"
     trap ':' INT QUIT
-    ( trap - INT QUIT; iperf3 -c "$target_host" -p "$target_port" -t 10 -R 2>&1 ) | tee "$down_log"
+    ( trap - INT QUIT; "${flush_prefix[@]}" iperf3 -c "$target_host" -p "$target_port" -t 10 -R --forceflush 2>&1 ) | tee "$down_log"
     down_rc=${PIPESTATUS[0]}
     trap - INT QUIT
     if (( down_rc == 130 || down_rc == 131 )); then
@@ -5114,9 +5119,14 @@ iperf3_client_custom() {
         esac
     done
 
-    local -a base_cmd=(iperf3 -c "$target_host" -p "$target_port" -P "$threads" -t "$duration")
+    local -a base_cmd=(iperf3 -c "$target_host" -p "$target_port" -P "$threads" -t "$duration" --forceflush)
     if [[ "$proto" == "udp" ]]; then
         base_cmd+=(-u -b "$udp_bw")
+    fi
+
+    local -a flush_prefix=()
+    if command -v stdbuf >/dev/null 2>&1; then
+        flush_prefix=(stdbuf -oL)
     fi
 
     echo ""
@@ -5142,10 +5152,10 @@ iperf3_client_custom() {
         echo "----------------------------------------"
         trap ':' INT QUIT
         if [[ -n "$up_log" ]]; then
-            ( trap - INT QUIT; "${base_cmd[@]}" 2>&1 ) | tee "$up_log"
+            ( trap - INT QUIT; "${flush_prefix[@]}" "${base_cmd[@]}" 2>&1 ) | tee "$up_log"
             step_rc=${PIPESTATUS[0]}
         else
-            ( trap - INT QUIT; exec "${base_cmd[@]}" )
+            ( trap - INT QUIT; exec "${flush_prefix[@]}" "${base_cmd[@]}" )
             step_rc=$?
         fi
         trap - INT QUIT
@@ -5163,10 +5173,10 @@ iperf3_client_custom() {
         echo "----------------------------------------"
         trap ':' INT QUIT
         if [[ -n "$down_log" ]]; then
-            ( trap - INT QUIT; "${base_cmd[@]}" -R 2>&1 ) | tee "$down_log"
+            ( trap - INT QUIT; "${flush_prefix[@]}" "${base_cmd[@]}" -R 2>&1 ) | tee "$down_log"
             step_rc=${PIPESTATUS[0]}
         else
-            ( trap - INT QUIT; exec "${base_cmd[@]}" -R )
+            ( trap - INT QUIT; exec "${flush_prefix[@]}" "${base_cmd[@]}" -R )
             step_rc=$?
         fi
         trap - INT QUIT
